@@ -46,8 +46,8 @@ export default function DebtGraph({ members, arrows, selected, onSelectMember, o
       onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }}
       onClick={(e) => { if (e.target === svg.current) onSelectMember(null) }}>
       <defs>
-        <marker id="ah" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#6b7280" /></marker>
-        <marker id="ahs" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#16a34a" /></marker>
+        <marker id="ah" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--muted)" /></marker>
+        <marker id="ahs" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--green)" /></marker>
       </defs>
       {[...groups.values()].flatMap((list) => list.map((a, i) => {
         const [lo, hi] = [a.from, a.to].sort()
@@ -65,9 +65,9 @@ export default function DebtGraph({ members, arrows, selected, onSelectMember, o
         return (
           <g key={a.from + a.to + i + a.entries[0].txId} opacity={shown(a) ? 1 : 0.15} style={{ cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); onSelectArrow(a) }}>
             <path d={`M${s.x},${s.y} Q${c.x},${c.y} ${t.x},${t.y}`} fill="none" stroke="transparent" strokeWidth={18} />
-            <path d={`M${s.x},${s.y} Q${c.x},${c.y} ${t.x},${t.y}`} fill="none" stroke={hot ? '#16a34a' : '#6b7280'} strokeWidth={1.5 + 3 * (a.amount / max)} markerEnd={hot ? 'url(#ahs)' : 'url(#ah)'} />
-            <rect x={m.x - w / 2} y={m.y - 10} width={w} height={20} rx={4} fill="#fff" stroke="#e5e7eb" />
-            <text x={m.x} y={m.y + 4} textAnchor="middle" fontSize={11} fontWeight={700} fill="#111827">{label}</text>
+            <path d={`M${s.x},${s.y} Q${c.x},${c.y} ${t.x},${t.y}`} fill="none" stroke={hot ? 'var(--green)' : 'var(--muted)'} strokeWidth={1.5 + 3 * (a.amount / max)} markerEnd={hot ? 'url(#ahs)' : 'url(#ah)'} />
+            <rect x={m.x - w / 2} y={m.y - 10} width={w} height={20} rx={4} fill="var(--bg)" stroke="var(--line)" />
+            <text x={m.x} y={m.y + 4} textAnchor="middle" fontSize={11} fontWeight={700} fill="var(--ink)">{label}</text>
           </g>
         )
       }))}
@@ -79,9 +79,9 @@ export default function DebtGraph({ members, arrows, selected, onSelectMember, o
           <g key={m.id} className="node" opacity={linked ? 1 : 0.3} transform={`translate(${p.x},${p.y})`}
             onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); drag.current = { id: m.id, moved: false } }}
             onPointerUp={() => { const d = drag.current; drag.current = null; if (d && !d.moved) onSelectMember(selected === m.id ? null : m.id) }}>
-            <circle r={R} fill="#e5e7eb" stroke={selected === m.id ? '#16a34a' : '#9ca3af'} strokeWidth={selected === m.id ? 4 : 1.5} />
-            <text textAnchor="middle" y={5} fontSize={15} fontWeight={700}>{m.name.slice(0, 1).toUpperCase()}</text>
-            <text textAnchor="middle" y={R + 14} fontSize={12}>{nm}</text>
+            <circle r={R} fill="var(--card)" stroke={selected === m.id ? 'var(--green)' : 'var(--muted)'} strokeWidth={selected === m.id ? 4 : 1.5} />
+            <text textAnchor="middle" y={5} fontSize={15} fontWeight={700} fill="var(--ink)">{m.name.slice(0, 1).toUpperCase()}</text>
+            <text textAnchor="middle" y={R + 14} fontSize={12} fill="var(--ink)">{nm}</text>
           </g>
         )
       })}

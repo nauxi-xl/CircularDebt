@@ -6,6 +6,7 @@ import TxForm from './TxForm'
 import History from './History'
 import Stats from './Stats'
 import Manage from './Manage'
+import ThemeToggle from '../ThemeToggle'
 
 const TABS = ['Tổng quan', 'Thêm', 'Lịch sử', 'Thống kê', 'Loại & thành viên'] as const
 type Tab = (typeof TABS)[number]
@@ -25,9 +26,12 @@ export default function GroupPage({ secret }: { secret: string }) {
     <>
       <div className="top">
         <div><h1>{data.name}</h1><div className="muted">{data.members.length} thành viên</div></div>
-        <button className="btn" onClick={async () => { await navigator.clipboard?.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 1500) }}>
-          {copied ? 'Đã chép' : 'Chép link'}
-        </button>
+        <div className="row">
+          <ThemeToggle />
+          <button className="btn" onClick={async () => { await navigator.clipboard?.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 1500) }}>
+            {copied ? 'Đã chép' : 'Chép link'}
+          </button>
+        </div>
       </div>
       {isNew && <div className="note">Lưu link này lại. Ai có link đều xem và sửa được nhóm.</div>}
       <div className="tabs" role="tablist">

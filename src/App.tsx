@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createGroup } from './api'
 import GroupPage from './screens/GroupPage'
+import ThemeToggle from './ThemeToggle'
 import './styles.css'
 
 const parse = () => /^#\/g\/([\w-]+)$/.exec(location.hash)?.[1] ?? null
@@ -34,6 +35,7 @@ function Home() {
   }
   return (
     <div style={{ maxWidth: 420, margin: '15vh auto 0' }}>
+      <div style={{ float: 'right' }}><ThemeToggle /></div>
       <h1>CircularDebt</h1>
       <p className="muted">Ghi chi tiêu và nợ chung của nhóm bạn qua một link, không cần tài khoản.</p>
       <div className="field"><label htmlFor="gn">Tên nhóm</label><input id="gn" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ví dụ: Nhóm Đà Lạt" /></div>
