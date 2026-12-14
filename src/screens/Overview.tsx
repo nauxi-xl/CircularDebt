@@ -21,7 +21,7 @@ export default function Overview({ secret, data }: ScreenProps) {
   const positions = { ...defaultPositions(data.members), ...saved }
   const notes = Object.fromEntries(data.transactions.map((t) => [t.id, t.note]))
   const name = (id: string) => data.members.find((m) => m.id === id)?.name ?? '?'
-  const set = <T,>(k: string, v: T, f: (v: T) => void) => { localStorage.setItem(key(k), JSON.stringify(v)); f(v) }
+  const set = <T,>(k: string, v: T, f: (v: T) => void) => { f(v); try { localStorage.setItem(key(k), JSON.stringify(v)) } catch { /* storage blocked */ } }
 
   if (data.members.length === 0) return <p className="empty">Chưa có thành viên. Thêm ở tab “Loại & thành viên”.</p>
 
@@ -32,7 +32,7 @@ export default function Overview({ secret, data }: ScreenProps) {
       <section>
         <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
           <label className="toggle"><input type="checkbox" checked={detail} onChange={(e) => set('detail', e.target.checked, setDetail)} />Chi tiết mũi tên</label>
-          {detail && <label className="toggle"><input type="checkbox" checked={netting} onChange={(e) => set('netting', e.target.checked, setNetting)} />Bù trừ</label>}
+          <label className="toggle"><input type="checkbox" checked={netting} onChange={(e) => set('netting', e.target.checked, setNetting)} />Bù trừ</label>
         </div>
         {arrows.length === 0 ? <p className="empty">Chưa ai nợ ai.</p> : (
           <DebtGraph members={data.members} arrows={arrows} selected={selected} positions={positions}
@@ -49,7 +49,7 @@ export default function Overview({ secret, data }: ScreenProps) {
               <span>{m.name}</span><span className={v > 0 ? 'pos' : v < 0 ? 'neg' : 'muted'}>{v > 0 ? '+' : v < 0 ? '−' : ''}{formatVnd(Math.abs(v))}</span>
             </button>)
         })}</div>
-        <DebtDetail members={data.members} arrows={shownArrows} title={title} notes={notes} />
+        <DebtDetail members={data.members} arrows={shownArrows} title={title} empty={!!(arrow || selected)} notes={notes} />
       </section>
     </div>
   )

@@ -38,6 +38,10 @@ create table if not exists public.shares (
   primary key (transaction_id, member_id)
 );
 
+-- If these fail, rename the existing duplicates first.
+create unique index if not exists members_name_uq on public.members (group_id, lower(trim(name)));
+create unique index if not exists categories_name_uq on public.categories (group_id, parent_id, lower(trim(name))) nulls not distinct;
+
 alter table public.groups enable row level security;
 alter table public.members enable row level security;
 alter table public.categories enable row level security;
@@ -144,16 +148,19 @@ declare
   amt bigint := (p_tx->>'amount')::bigint;
   payer uuid := (p_tx->>'payerId')::uuid;
   cat uuid := nullif(p_tx->>'categoryId', '')::uuid;
-  kind text := p_tx->>'kind';
+  k text := p_tx->>'kind';
   total bigint;
   n int;
 begin
   if amt is null or amt <= 0 then raise exception 'Số tiền phải lớn hơn 0'; end if;
-  if kind not in ('expense','loan','repayment') then raise exception 'Loại giao dịch không hợp lệ'; end if;
-  if kind <> 'expense' and cat is not null then raise exception 'Chỉ khoản chi chung mới có loại chi'; end if;
+  if k not in ('expense','loan','repayment') then raise exception 'Loại giao dịch không hợp lệ'; end if;
+  if k <> 'expense' and cat is not null then raise exception 'Chỉ khoản chi chung mới có loại chi'; end if;
   if not exists (select 1 from public.members where id = payer and group_id = g) then raise exception 'Người trả không thuộc nhóm'; end if;
   if cat is not null and not exists (select 1 from public.categories where id = cat and group_id = g) then raise exception 'Loại chi không thuộc nhóm'; end if;
   select coalesce(sum((s->>'amount')::bigint), 0), count(*) into total, n from jsonb_array_elements(p_tx->'shares') s;
+  if k <> 'expense' and (n <> 1 or (p_tx->'shares'->0->>'memberId')::uuid = payer) then
+    raise exception 'Cho mượn/trả nợ cần đúng một người khác người trả';
+  end if;
   if n = 0 or total <> amt then raise exception 'Tổng phần chia (%) phải bằng số tiền (%)', total, amt; end if;
   if exists (select 1 from jsonb_array_elements(p_tx->'shares') s
              where (s->>'amount')::bigint <= 0
@@ -165,9 +172,9 @@ begin
   end if;
   if tid is null then
     insert into public.transactions(group_id, kind, payer_id, amount, category_id, note, date)
-    values (g, kind, payer, amt, cat, coalesce(p_tx->>'note', ''), (p_tx->>'date')::date) returning id into tid;
+    values (g, k, payer, amt, cat, coalesce(p_tx->>'note', ''), (p_tx->>'date')::date) returning id into tid;
   else
-    update public.transactions set kind = save_transaction.kind, payer_id = payer, amount = amt, category_id = cat,
+    update public.transactions set kind = k, payer_id = payer, amount = amt, category_id = cat,
       note = coalesce(p_tx->>'note', ''), date = (p_tx->>'date')::date where id = tid and group_id = g;
     if not found then raise exception 'Không tìm thấy giao dịch'; end if;
     delete from public.shares where transaction_id = tid;

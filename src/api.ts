@@ -1,11 +1,11 @@
 import { createClient } from '@supabase/supabase-js'
 import type { GroupData, Tx } from './types'
 
-const supabase = createClient(import.meta.env.VITE_SUPABASE_URL ?? 'http://localhost', import.meta.env.VITE_SUPABASE_ANON_KEY ?? 'missing')
+const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)
 
 async function rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.rpc(fn, args)
-  if (error) throw new Error(error.message)
+  if (error) throw new Error(error.code === '23505' ? 'Tên này đã tồn tại.' : error.message)
   return data as T
 }
 

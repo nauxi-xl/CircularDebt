@@ -6,15 +6,16 @@ export function useGroup(secret: string) {
   const [data, setData] = useState<GroupData | null>(null)
   const [notFound, setNotFound] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
 
   const reload = useCallback(async () => {
     try {
       const g = await fetchGroup(secret)
       setData(g)
       setNotFound(g === null)
+      setFailed(false)
     } catch {
-      setData(null)
-      setNotFound(true)
+      setFailed(true) // network/server error: keep the data we already have
     } finally {
       setLoading(false)
     }
@@ -28,5 +29,5 @@ export function useGroup(secret: string) {
     return () => window.removeEventListener('focus', onFocus)
   }, [reload])
 
-  return { data, notFound, loading, reload }
+  return { data, notFound, loading, failed, reload }
 }

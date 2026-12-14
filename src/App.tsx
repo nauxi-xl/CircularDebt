@@ -13,7 +13,7 @@ export default function App() {
     window.addEventListener('hashchange', on)
     return () => window.removeEventListener('hashchange', on)
   }, [])
-  return <div className="wrap">{secret ? <GroupPage secret={secret} /> : <Home />}</div>
+  return <div className="wrap">{secret ? <GroupPage key={secret} secret={secret} /> : <Home />}</div>
 }
 
 function Home() {

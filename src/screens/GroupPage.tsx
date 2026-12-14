@@ -12,13 +12,14 @@ const TABS = ['Tổng quan', 'Thêm', 'Lịch sử', 'Thống kê', 'Loại & th
 type Tab = (typeof TABS)[number]
 
 export default function GroupPage({ secret }: { secret: string }) {
-  const { data, notFound, loading, reload } = useGroup(secret)
+  const { data, notFound, loading, failed, reload } = useGroup(secret)
   const [tab, setTab] = useState<Tab>('Tổng quan')
   const [editing, setEditing] = useState<Tx | null>(null)
   const [copied, setCopied] = useState(false)
   const isNew = sessionStorage.getItem('cd:new:' + secret)
 
   if (loading && !data) return <p className="empty">Đang tải…</p>
+  if (failed && !data) return <div className="empty"><p>Không tải được dữ liệu.</p><button className="btn" onClick={reload}>Thử lại</button></div>
   if (notFound || !data) return <div className="empty"><p>Không tìm thấy nhóm</p><a href="#/">Về trang chủ</a></div>
 
   const common = { secret, data, reload }
@@ -28,11 +29,12 @@ export default function GroupPage({ secret }: { secret: string }) {
         <div><h1>{data.name}</h1><div className="muted">{data.members.length} thành viên</div></div>
         <div className="row">
           <ThemeToggle />
-          <button className="btn" onClick={async () => { await navigator.clipboard?.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 1500) }}>
+          <button className="btn" onClick={async () => { try { await navigator.clipboard.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { alert('Không chép được. Hãy chép link từ thanh địa chỉ.') } }}>
             {copied ? 'Đã chép' : 'Chép link'}
           </button>
         </div>
       </div>
+      {failed && <button className="note" style={{ width: '100%', border: 0, textAlign: 'left' }} onClick={reload}>Không cập nhật được dữ liệu. Bấm để thử lại.</button>}
       {isNew && <div className="note">Lưu link này lại. Ai có link đều xem và sửa được nhóm.</div>}
       <div className="tabs" role="tablist">
         {TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={'tab' + (tab === t ? ' on' : '')} onClick={() => { setTab(t); setEditing(null) }}>{t}</button>)}

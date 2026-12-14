@@ -53,7 +53,7 @@ export default function DebtGraph({ members, arrows, selected, onSelectMember, o
         const [lo, hi] = [a.from, a.to].sort()
         const p1 = pos(a.from), p2 = pos(a.to), l = pos(lo), h = pos(hi)
         const dx = h.x - l.x, dy = h.y - l.y, len = Math.hypot(dx, dy) || 1
-        const off = (i - (list.length - 1) / 2) * 36
+        const off = (i - (list.length - 1) / 2) * 56
         const c = { x: (p1.x + p2.x) / 2 - (dy / len) * off, y: (p1.y + p2.y) / 2 + (dx / len) * off }
         const trim = (from: P, r: number) => { const vx = c.x - from.x, vy = c.y - from.y, v = Math.hypot(vx, vy) || 1; return { x: from.x + (vx / v) * r, y: from.y + (vy / v) * r } }
         const s = trim(p1, R + 2)

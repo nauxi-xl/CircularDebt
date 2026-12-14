@@ -22,9 +22,45 @@ function entriesOf(txs: Tx[]): DebtEntry[] {
 
 const sum = (es: DebtEntry[]) => es.reduce((s, e) => s + e.amount, 0)
 
-export function computeArrows(txs: Tx[], opts: { detail: boolean; netting: boolean }): Arrow[] {
+// Greedy minimum cash flow: largest debtor pays largest creditor until all balances are 0.
+// detail: each arrow is split into the original entries (oldest first reduced), plus a remainder for indirect debt.
+function minimalArrows(txs: Tx[], detail: boolean): Arrow[] {
+  const bal = balances(txs)
   const entries = entriesOf(txs)
-  if (opts.detail && !opts.netting) return entries.map((e) => ({ from: e.from, to: e.to, amount: e.amount, entries: [e] }))
+  const side = (sign: number) => Object.entries(bal).filter(([, v]) => v * sign > 0).map(([id, v]) => ({ id, v: Math.abs(v) }))
+  const debtors = side(-1), creditors = side(1)
+  const out: Arrow[] = []
+  while (debtors.length && creditors.length) {
+    debtors.sort((a, b) => b.v - a.v)
+    creditors.sort((a, b) => b.v - a.v)
+    const d = debtors[0], c = creditors[0]
+    const amount = Math.min(d.v, c.v)
+    const synth = (a: number): DebtEntry => ({ txId: '', from: d.id, to: c.id, amount: a, original: a, date: '', createdAt: '' })
+    if (!detail) {
+      const pair = entries.filter((e) => (e.from === d.id && e.to === c.id) || (e.from === c.id && e.to === d.id))
+      out.push({ from: d.id, to: c.id, amount, entries: pair.length ? pair : [synth(amount)] })
+    } else {
+      const direct = entries.filter((e) => e.from === d.id && e.to === c.id)
+      let cut = Math.max(0, sum(direct) - amount) // cancelled amount comes off the oldest entries first
+      for (const e of direct) {
+        const c2 = Math.min(cut, e.amount)
+        cut -= c2
+        if (e.amount > c2) out.push({ from: d.id, to: c.id, amount: e.amount - c2, entries: [{ ...e, amount: e.amount - c2 }] })
+      }
+      const left = Math.max(0, amount - sum(direct))
+      if (left > 0) out.push({ from: d.id, to: c.id, amount: left, entries: [synth(left)] })
+    }
+    d.v -= amount; c.v -= amount
+    if (d.v === 0) debtors.shift()
+    if (c.v === 0) creditors.shift()
+  }
+  return out
+}
+
+export function computeArrows(txs: Tx[], opts: { detail: boolean; netting: boolean }): Arrow[] {
+  if (opts.netting) return minimalArrows(txs, opts.detail)
+  const entries = entriesOf(txs)
+  if (opts.detail) return entries.map((e) => ({ from: e.from, to: e.to, amount: e.amount, entries: [e] }))
 
   const pairs = new Map<string, DebtEntry[]>()
   for (const e of entries) {
@@ -34,23 +70,9 @@ export function computeArrows(txs: Tx[], opts: { detail: boolean; netting: boole
   const arrows: Arrow[] = []
   for (const es of pairs.values()) {
     const [x, y] = [es[0].from, es[0].to]
-    const xy = es.filter((e) => e.from === x)
-    const yx = es.filter((e) => e.from === y)
-    const diff = sum(xy) - sum(yx)
+    const diff = sum(es.filter((e) => e.from === x)) - sum(es.filter((e) => e.from === y))
     if (diff === 0) continue
-    const [major, minor] = diff > 0 ? [xy, yx] : [yx, xy]
-    const from = major[0].from
-    const to = major[0].to
-    if (!opts.detail) {
-      arrows.push({ from, to, amount: Math.abs(diff), entries: es })
-      continue
-    }
-    let offset = sum(minor)
-    for (const e of major) {
-      const cut = Math.min(offset, e.amount)
-      offset -= cut
-      if (e.amount - cut > 0) arrows.push({ from, to, amount: e.amount - cut, entries: [{ ...e, amount: e.amount - cut }] })
-    }
+    arrows.push(diff > 0 ? { from: x, to: y, amount: diff, entries: es } : { from: y, to: x, amount: -diff, entries: es })
   }
   return arrows
 }

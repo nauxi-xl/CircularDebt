@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { addCategory, saveTx } from '../api'
 import { formatVnd, parseVnd } from '../lib/money'
 import { splitEqual } from '../lib/split'
@@ -6,7 +6,7 @@ import type { Share, Tx, TxKind } from '../types'
 import type { ScreenProps } from './props'
 
 const KINDS: [TxKind, string][] = [['expense', 'Chi chung'], ['loan', 'Cho mượn'], ['repayment', 'Trả nợ']]
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => new Date().toLocaleDateString('sv')
 
 export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps & { tx?: Tx; onDone: () => void }) {
   const ids = data.members.map((m) => m.id)
@@ -25,6 +25,9 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
+  // Hide a stale error as soon as the user edits any field.
+  useEffect(() => setErr(''), [kind, payer, other, amount, date, cat, newCat, part, custom, amts])
+
   const total = parseVnd(amount)
   const parents = data.categories.filter((c) => !c.parentId)
   const customSum = part.reduce((s, id) => s + (parseVnd(amts[id] ?? '') ?? 0), 0)
@@ -40,8 +43,8 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
     if (kind === 'expense') {
       if (part.length === 0) return setErr('Chọn ít nhất một người tham gia.')
       if (custom) {
-        shares = part.map((memberId) => ({ memberId, amount: parseVnd(amts[memberId] ?? '') ?? 0 }))
-        if (shares.some((s) => s.amount <= 0)) return setErr('Nhập số tiền cho từng người tham gia.')
+        shares = part.map((memberId) => ({ memberId, amount: parseVnd(amts[memberId] ?? '') ?? 0 })).filter((s) => s.amount > 0)
+        if (shares.length === 0) return setErr('Nhập số tiền cho ít nhất một người.')
         if (diff !== 0) return setErr(`Tổng các phần lệch ${formatVnd(Math.abs(diff!))} so với số tiền.`)
       } else shares = splitEqual(total, part, payer)
     } else {
@@ -52,7 +55,10 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
     setBusy(true)
     try {
       let categoryId = kind === 'expense' && cat ? cat : null
-      if (kind === 'expense' && newCat.trim()) categoryId = await addCategory(secret, newCat, newParent || null)
+      if (kind === 'expense' && newCat.trim()) {
+        categoryId = await addCategory(secret, newCat, newParent || null)
+        setCat(categoryId); setNewCat('') // a retry after a failed save must not create it again
+      }
       await saveTx(secret, { id: tx?.id, kind, payerId: payer, amount: total, categoryId, note, date, shares })
       await reload()
       onDone()
@@ -63,9 +69,9 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
   }
 
   if (data.members.length < 2) return <p className="empty">Cần ít nhất 2 thành viên. Thêm ở tab “Loại & thành viên”.</p>
-  const sel = (v: string, set: (s: string) => void, label: string, skip?: string) => (
-    <div className="field"><label>{label}</label>
-      <select value={v} onChange={(e) => set(e.target.value)}><option value="">Chọn…</option>
+  const sel = (id: string, v: string, set: (s: string) => void, label: string, skip?: string) => (
+    <div className="field"><label htmlFor={id}>{label}</label>
+      <select id={id} value={v} onChange={(e) => set(e.target.value)}><option value="">Chọn…</option>
         {data.members.filter((m) => m.id !== skip).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></div>
   )
   return (
@@ -75,12 +81,12 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
       </div>
       <div className="field"><label htmlFor="amt">Số tiền (VNĐ)</label>
         <input id="amt" inputMode="numeric" autoFocus placeholder="150.000" value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
-      {sel(payer, setPayer, kind === 'loan' ? 'Người cho mượn (trả tiền)' : kind === 'repayment' ? 'Người trả nợ' : 'Người trả tiền')}
-      {kind !== 'expense' && sel(other, setOther, kind === 'loan' ? 'Người mượn' : 'Người nhận lại', payer)}
+      {sel('payer', payer, setPayer, kind === 'loan' ? 'Người cho mượn (trả tiền)' : kind === 'repayment' ? 'Người trả nợ' : 'Người trả tiền')}
+      {kind !== 'expense' && sel('other', other, setOther, kind === 'loan' ? 'Người mượn' : 'Người nhận lại', payer)}
       {kind === 'expense' && (
         <>
-          <div className="field"><label>Loại chi (không bắt buộc)</label>
-            <select value={cat} onChange={(e) => setCat(e.target.value)}><option value="">Chưa phân loại</option>
+          <div className="field"><label htmlFor="cat">Loại chi (không bắt buộc)</label>
+            <select id="cat" value={cat} onChange={(e) => setCat(e.target.value)}><option value="">Chưa phân loại</option>
               {parents.map((p) => <optgroup key={p.id} label={p.name}><option value={p.id}>{p.name}</option>
                 {data.categories.filter((c) => c.parentId === p.id).map((c) => <option key={c.id} value={c.id}>{p.name} › {c.name}</option>)}</optgroup>)}
             </select>
@@ -99,7 +105,7 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
             <div className="field">{part.map((id) => (
               <div className="row" key={id} style={{ marginBottom: 6 }}>
                 <span style={{ width: 90 }}>{data.members.find((m) => m.id === id)?.name}</span>
-                <input inputMode="numeric" aria-label={'Phần của ' + id} value={amts[id] ?? ''} onChange={(e) => setAmts({ ...amts, [id]: e.target.value })} style={{ flex: 1 }} />
+                <input inputMode="numeric" aria-label={'Phần của ' + data.members.find((m) => m.id === id)?.name} value={amts[id] ?? ''} onChange={(e) => setAmts({ ...amts, [id]: e.target.value })} style={{ flex: 1 }} />
               </div>))}
               <div className={diff === 0 ? 'pos' : 'err'}>{diff === null ? 'Nhập số tiền ở trên' : diff === 0 ? 'Đã khớp' : `Còn lệch ${formatVnd(Math.abs(diff))}`}</div></div>
           )}

@@ -49,12 +49,18 @@ describe('computeArrows', () => {
     expect(simple(a)).toEqual(['A>B:30'])
     expect(a[0].entries[0].original).toBe(50)
   })
-  it('keeps a circular debt as three arrows', () => {
-    const a = computeArrows(
-      [tx('loan', 'A', 10, [['B', 10]], '2026-02-01'), tx('loan', 'B', 10, [['C', 10]], '2026-02-02'), tx('loan', 'C', 10, [['A', 10]], '2026-02-03')],
-      { detail: false, netting: true },
-    )
-    expect(simple(a).sort()).toEqual(['A>C:10', 'B>A:10', 'C>B:10'])
+  it('cancels an even circular debt', () => {
+    const txs = [tx('loan', 'A', 10, [['B', 10]], '2026-02-01'), tx('loan', 'B', 10, [['C', 10]], '2026-02-02'), tx('loan', 'C', 10, [['A', 10]], '2026-02-03')]
+    expect(computeArrows(txs, { detail: false, netting: true })).toEqual([])
+    expect(computeArrows(txs, { detail: true, netting: true })).toEqual([])
+  })
+  it('detail mode also reduces an uneven cycle', () => {
+    const txs = [tx('loan', 'B', 100, [['A', 100]], '2026-02-01'), tx('loan', 'C', 70, [['B', 70]], '2026-02-02'), tx('loan', 'A', 50, [['C', 50]], '2026-02-03')]
+    expect(simple(computeArrows(txs, { detail: true, netting: true })).sort()).toEqual(['A>B:30', 'A>C:20'])
+  })
+  it('reduces an uneven cycle to the minimal transfers', () => {
+    const txs = [tx('loan', 'B', 100, [['A', 100]], '2026-02-01'), tx('loan', 'C', 70, [['B', 70]], '2026-02-02'), tx('loan', 'A', 50, [['C', 50]], '2026-02-03')]
+    expect(simple(computeArrows(txs, { detail: false, netting: true })).sort()).toEqual(['A>B:30', 'A>C:20'])
   })
   it('ignores the payer share of an expense', () => {
     const a = computeArrows([tx('expense', 'A', 90, [['A', 30], ['B', 30], ['C', 30]], '2026-03-01')], { detail: false, netting: true })
