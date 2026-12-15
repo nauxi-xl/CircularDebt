@@ -76,3 +76,91 @@ export function computeArrows(txs: Tx[], opts: { detail: boolean; netting: boole
   }
   return arrows
 }
+
+export interface NettingCycle {
+  path: string[]
+  amount: number
+}
+
+export interface NettingExplanation {
+  rawArrows: Arrow[]
+  netArrows: Arrow[]
+  cycles: NettingCycle[]
+  rawTotal: number
+  netTotal: number
+  savedAmount: number
+  savedTransfers: number
+}
+
+export function explainNetting(txs: Tx[]): NettingExplanation {
+  const rawArrows = computeArrows(txs, { detail: false, netting: false })
+  const netArrows = computeArrows(txs, { detail: false, netting: true })
+  const adj = new Map<string, Map<string, number>>()
+  for (const a of rawArrows) {
+    if (a.amount <= 0) continue
+    let m = adj.get(a.from)
+    if (!m) { m = new Map(); adj.set(a.from, m) }
+    m.set(a.to, (m.get(a.to) ?? 0) + a.amount)
+  }
+
+  const cycles: NettingCycle[] = []
+  const findCycle = (): string[] | null => {
+    const state = new Map<string, 1 | 2>()
+    const stack: string[] = []
+    const idx = new Map<string, number>()
+    const dfs = (u: string): string[] | null => {
+      state.set(u, 1)
+      idx.set(u, stack.length)
+      stack.push(u)
+      for (const [v, amt] of adj.get(u) ?? []) {
+        if (amt <= 0) continue
+        const st = state.get(v)
+        if (st === 1) return [...stack.slice(idx.get(v)!), v]
+        if (!st) {
+          const hit = dfs(v)
+          if (hit) return hit
+        }
+      }
+      stack.pop()
+      idx.delete(u)
+      state.set(u, 2)
+      return null
+    }
+    for (const u of adj.keys()) {
+      if (!state.get(u)) {
+        const hit = dfs(u)
+        if (hit) return hit
+      }
+    }
+    return null
+  }
+
+  for (;;) {
+    const cyc = findCycle()
+    if (!cyc) break
+    let minAmt = Infinity
+    for (let i = 0; i < cyc.length - 1; i++) {
+      minAmt = Math.min(minAmt, adj.get(cyc[i])?.get(cyc[i + 1]) ?? 0)
+    }
+    if (!Number.isFinite(minAmt) || minAmt <= 0) break
+    for (let i = 0; i < cyc.length - 1; i++) {
+      const m = adj.get(cyc[i])!
+      const rem = (m.get(cyc[i + 1]) ?? 0) - minAmt
+      if (rem <= 0) m.delete(cyc[i + 1])
+      else m.set(cyc[i + 1], rem)
+    }
+    cycles.push({ path: cyc, amount: minAmt })
+  }
+
+  const rawTotal = rawArrows.reduce((s, a) => s + a.amount, 0)
+  const netTotal = netArrows.reduce((s, a) => s + a.amount, 0)
+  return {
+    rawArrows,
+    netArrows,
+    cycles,
+    rawTotal,
+    netTotal,
+    savedAmount: Math.max(0, rawTotal - netTotal),
+    savedTransfers: Math.max(0, rawArrows.length - netArrows.length),
+  }
+}

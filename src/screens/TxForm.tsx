@@ -1,51 +1,76 @@
 import { useEffect, useState } from 'react'
 import { addCategory, saveTx } from '../api'
 import { formatVnd, parseVnd } from '../lib/money'
-import { splitEqual } from '../lib/split'
+import { splitEqual, splitWeighted } from '../lib/split'
 import type { Share, Tx, TxKind } from '../types'
 import type { ScreenProps } from './props'
 
+export interface TxPrefill {
+  kind: TxKind
+  payerId: string
+  otherId?: string
+  amount: number
+  note?: string
+}
+
+type SplitMode = 'equal' | 'ratio' | 'custom'
 const KINDS: [TxKind, string][] = [['expense', 'Chi chung'], ['loan', 'Cho mượn'], ['repayment', 'Trả nợ']]
 const today = () => new Date().toLocaleDateString('sv')
 
-export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps & { tx?: Tx; onDone: () => void }) {
+export default function TxForm({ secret, data, reload, tx, prefill, onDone }: ScreenProps & { tx?: Tx; prefill?: TxPrefill; onDone: () => void }) {
   const ids = data.members.map((m) => m.id)
-  const [kind, setKind] = useState<TxKind>(tx?.kind ?? 'expense')
-  const [payer, setPayer] = useState(tx?.payerId ?? ids[0] ?? '')
-  const [other, setOther] = useState(tx && tx.kind !== 'expense' ? tx.shares[0]?.memberId ?? '' : '')
-  const [amount, setAmount] = useState(tx ? String(tx.amount) : '')
+  const [kind, setKind] = useState<TxKind>(tx?.kind ?? prefill?.kind ?? 'expense')
+  const [payer, setPayer] = useState(tx?.payerId ?? prefill?.payerId ?? ids[0] ?? '')
+  const [other, setOther] = useState(tx && tx.kind !== 'expense' ? tx.shares[0]?.memberId ?? '' : prefill?.otherId ?? '')
+  const [amount, setAmount] = useState(tx ? String(tx.amount) : prefill ? String(prefill.amount) : '')
   const [date, setDate] = useState(tx?.date ?? today())
-  const [note, setNote] = useState(tx?.note ?? '')
+  const [note, setNote] = useState(tx?.note ?? prefill?.note ?? '')
   const [cat, setCat] = useState(tx?.categoryId ?? '')
   const [newCat, setNewCat] = useState('')
   const [newParent, setNewParent] = useState('')
   const [part, setPart] = useState<string[]>(tx && tx.kind === 'expense' ? tx.shares.map((s) => s.memberId) : ids)
-  const [custom, setCustom] = useState(!!tx && tx.kind === 'expense' && new Set(tx.shares.map((s) => s.amount)).size > 1)
+  const [mode, setMode] = useState<SplitMode>(tx && tx.kind === 'expense' && new Set(tx.shares.map((s) => s.amount)).size > 1 ? 'custom' : 'equal')
   const [amts, setAmts] = useState<Record<string, string>>(Object.fromEntries((tx?.shares ?? []).map((s) => [s.memberId, String(s.amount)])))
+  const [ratios, setRatios] = useState<Record<string, string>>(Object.fromEntries(ids.map((id) => [id, '1'])))
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
-  // Hide a stale error as soon as the user edits any field.
-  useEffect(() => setErr(''), [kind, payer, other, amount, date, cat, newCat, part, custom, amts])
+  useEffect(() => setErr(''), [kind, payer, other, amount, date, cat, newCat, part, mode, amts, ratios])
 
   const total = parseVnd(amount)
   const parents = data.categories.filter((c) => !c.parentId)
   const customSum = part.reduce((s, id) => s + (parseVnd(amts[id] ?? '') ?? 0), 0)
   const diff = total === null ? null : total - customSum
+  const ratioWeights = part.map((memberId) => ({ memberId, weight: Number((ratios[memberId] ?? '1').replace(',', '.')) }))
+  const ratioShares = total !== null ? splitWeighted(total, ratioWeights, payer) : []
+  const ratioMap = new Map(ratioShares.map((s) => [s.memberId, s.amount]))
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     if (busy) return
     setErr('')
     if (total === null) return setErr('Số tiền không hợp lệ. Nhập số nguyên dương, ví dụ 150.000.')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setErr('Chọn ngày hợp lệ.')
     if (!payer) return setErr('Chọn người trả tiền.')
     let shares: Share[]
     if (kind === 'expense') {
       if (part.length === 0) return setErr('Chọn ít nhất một người tham gia.')
-      if (custom) {
+      if (mode === 'custom') {
+        const bad = part.find((id) => {
+          const raw = (amts[id] ?? '').trim()
+          return raw !== '' && raw !== '0' && parseVnd(raw) === null
+        })
+        if (bad) {
+          const nm = data.members.find((m) => m.id === bad)?.name ?? 'thành viên'
+          return setErr(`Số tiền của ${nm} không hợp lệ.`)
+        }
         shares = part.map((memberId) => ({ memberId, amount: parseVnd(amts[memberId] ?? '') ?? 0 })).filter((s) => s.amount > 0)
         if (shares.length === 0) return setErr('Nhập số tiền cho ít nhất một người.')
         if (diff !== 0) return setErr(`Tổng các phần lệch ${formatVnd(Math.abs(diff!))} so với số tiền.`)
+      } else if (mode === 'ratio') {
+        if (ratioWeights.some((w) => !Number.isFinite(w.weight) || w.weight < 0)) return setErr('Tỷ lệ/phần phải là số không âm.')
+        shares = ratioShares
+        if (shares.length === 0) return setErr('Nhập tỷ lệ lớn hơn 0 cho ít nhất một người.')
       } else shares = splitEqual(total, part, payer)
     } else {
       if (!other) return setErr(kind === 'loan' ? 'Chọn người mượn.' : 'Chọn người nhận.')
@@ -57,7 +82,7 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
       let categoryId = kind === 'expense' && cat ? cat : null
       if (kind === 'expense' && newCat.trim()) {
         categoryId = await addCategory(secret, newCat, newParent || null)
-        setCat(categoryId); setNewCat('') // a retry after a failed save must not create it again
+        setCat(categoryId); setNewCat('')
       }
       await saveTx(secret, { id: tx?.id, kind, payerId: payer, amount: total, categoryId, note, date, shares })
       await reload()
@@ -81,7 +106,7 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
       </div>
       <div className="field"><label htmlFor="amt">Số tiền (VNĐ)</label>
         <input id="amt" inputMode="numeric" autoFocus placeholder="150.000" value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
-      {sel('payer', payer, setPayer, kind === 'loan' ? 'Người cho mượn (trả tiền)' : kind === 'repayment' ? 'Người trả nợ' : 'Người trả tiền')}
+      {sel('payer', payer, (v) => { setPayer(v); if (v && v === other) setOther('') }, kind === 'loan' ? 'Người cho mượn (trả tiền)' : kind === 'repayment' ? 'Người trả nợ' : 'Người trả tiền')}
       {kind !== 'expense' && sel('other', other, setOther, kind === 'loan' ? 'Người mượn' : 'Người nhận lại', payer)}
       {kind === 'expense' && (
         <>
@@ -99,9 +124,19 @@ export default function TxForm({ secret, data, reload, tx, onDone }: ScreenProps
               <label key={m.id} className="toggle"><input type="checkbox" checked={part.includes(m.id)}
                 onChange={(e) => setPart(e.target.checked ? [...part, m.id] : part.filter((x) => x !== m.id))} />{m.name}</label>))}</div></div>
           <div className="seg" style={{ marginBottom: 12 }}>
-            <button type="button" className={!custom ? 'on' : ''} onClick={() => setCustom(false)}>Chia đều</button>
-            <button type="button" className={custom ? 'on' : ''} onClick={() => setCustom(true)}>Nhập từng người</button></div>
-          {custom && (
+            <button type="button" className={mode === 'equal' ? 'on' : ''} onClick={() => setMode('equal')}>Chia đều</button>
+            <button type="button" className={mode === 'ratio' ? 'on' : ''} onClick={() => setMode('ratio')}>Theo phần</button>
+            <button type="button" className={mode === 'custom' ? 'on' : ''} onClick={() => setMode('custom')}>Nhập tiền</button></div>
+          {mode === 'ratio' && (
+            <div className="field">{part.map((id) => (
+              <div className="row" key={id} style={{ marginBottom: 6 }}>
+                <span style={{ width: 90 }}>{data.members.find((m) => m.id === id)?.name}</span>
+                <input inputMode="decimal" aria-label={'Tỷ lệ của ' + data.members.find((m) => m.id === id)?.name} value={ratios[id] ?? '1'} onChange={(e) => setRatios({ ...ratios, [id]: e.target.value })} style={{ width: 84 }} />
+                <span className="muted">{formatVnd(ratioMap.get(id) ?? 0)}</span>
+              </div>))}
+            </div>
+          )}
+          {mode === 'custom' && (
             <div className="field">{part.map((id) => (
               <div className="row" key={id} style={{ marginBottom: 6 }}>
                 <span style={{ width: 90 }}>{data.members.find((m) => m.id === id)?.name}</span>

@@ -45,3 +45,7 @@ svg.graph{width:100%;height:auto;touch-action:none;background:var(--bg);border:1
 .note{background:var(--green-bg);padding:10px 12px;border-radius:var(--r);font-size:14px;margin-bottom:12px}
 .overlay{position:fixed;inset:0;background:var(--scrim);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
 .dialog{background:var(--bg);border-radius:var(--r);padding:16px;max-width:360px;width:100%}
+.fbar{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px}
+.gtools .btn{min-height:36px;padding:4px 10px}
+.qr-box{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:10px;margin:8px 0}
+.qr-box img{display:block;max-width:220px;width:100%;margin:8px auto 0;border-radius:4px;background:#fff}

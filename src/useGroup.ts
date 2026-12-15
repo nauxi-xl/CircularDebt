@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { fetchGroup } from './api'
+import { fetchGroup, subscribeGroupChanges } from './api'
 import type { GroupData } from './types'
 
 export function useGroup(secret: string) {
@@ -24,10 +24,19 @@ export function useGroup(secret: string) {
   useEffect(() => {
     setLoading(true)
     void reload()
+    let timer: ReturnType<typeof setTimeout> | null = null
     const onFocus = () => void reload()
+    const unsub = subscribeGroupChanges(secret, () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => void reload(), 250)
+    })
     window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [reload])
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      if (timer) clearTimeout(timer)
+      unsub()
+    }
+  }, [reload, secret])
 
   return { data, notFound, loading, failed, reload }
 }

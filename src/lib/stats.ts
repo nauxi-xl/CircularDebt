@@ -30,7 +30,7 @@ export function spendByCategory(txs: Tx[], categories: Category[]): CategoryRow[
     const row = parents.get(p.id) ?? { id: p.id, name: p.name, total: 0, children: [] }
     row.total += t.amount
     parents.set(p.id, row)
-    if (c.parentId) kids.set(c.id, (kids.get(c.id) ?? 0) + t.amount)
+    if (c.parentId && byId.has(c.parentId)) kids.set(c.id, (kids.get(c.id) ?? 0) + t.amount)
   }
   for (const [cid, total] of kids) {
     const c = byId.get(cid)!

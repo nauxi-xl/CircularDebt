@@ -26,7 +26,7 @@ function Home() {
     setErr('')
     try {
       const s = await createGroup(name)
-      sessionStorage.setItem('cd:new:' + s, '1')
+      try { sessionStorage.setItem('cd:new:' + s, '1') } catch { /* storage blocked */ }
       location.hash = '#/g/' + s
     } catch (e) {
       setErr((e as Error).message)

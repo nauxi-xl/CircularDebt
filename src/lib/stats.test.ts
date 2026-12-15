@@ -33,3 +33,8 @@ it('spendByCategory groups by parent and uncategorized', () => {
   expect(r[0].children).toEqual([{ id: 'c2', name: 'Ăn tối', total: 70 }, { id: 'c1', name: 'Cà phê', total: 30 }])
   expect(r[1]).toMatchObject({ id: null, name: 'Chưa phân loại', total: 5 })
 })
+it('spendByCategory handles orphan child category without crashing', () => {
+  const orphanCats: Category[] = [{ id: 'c1', name: 'Cà phê', parentId: 'missing-parent' }]
+  const r = spendByCategory([mk('1', 'expense', 'a', 30, [['a', 30]], '2026-01-05', 'c1')], orphanCats)
+  expect(r).toEqual([{ id: 'c1', name: 'Cà phê', total: 30, children: [] }])
+})

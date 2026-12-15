@@ -1,6 +1,19 @@
 import { useState } from 'react'
-import { addCategory, addMember, deleteCategory, deleteMember, renameCategory } from '../api'
+import { addCategory, addMember, deleteCategory, deleteMember, renameCategory, updateMemberBank } from '../api'
+import { toCsv, toJson } from '../lib/export'
+import { VIETNAM_BANKS } from '../lib/vietqr'
+import type { Member } from '../types'
 import type { ScreenProps } from './props'
+
+function downloadFile(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 export default function Manage({ secret, data, reload }: ScreenProps) {
   const [member, setMember] = useState('')
@@ -24,9 +37,9 @@ export default function Manage({ secret, data, reload }: ScreenProps) {
         <h2>Thành viên</h2>
         {data.members.length === 0 && <p className="empty">Chưa có thành viên. Thêm người đầu tiên bên dưới.</p>}
         <div className="list">{data.members.map((m) => (
-          <div key={m.id}><span>{m.name}</span><button className="btn danger" onClick={() => run(() => deleteMember(secret, m.id))}>Xóa</button></div>
+          <MemberRow key={m.id} m={m} secret={secret} run={run} />
         ))}</div>
-        <form className="row" onSubmit={(e) => { e.preventDefault(); if (member.trim()) add(data.members, member, async () => { await addMember(secret, member); setMember('') }) }}>
+        <form className="row" style={{ marginTop: 8 }} onSubmit={(e) => { e.preventDefault(); if (member.trim()) add(data.members, member, async () => { await addMember(secret, member); setMember('') }) }}>
           <input aria-label="Tên thành viên" style={{ flex: 1 }} value={member} onChange={(e) => setMember(e.target.value)} placeholder="Tên thành viên" />
           <button className="btn primary" disabled={!member.trim()}>Thêm</button>
         </form>
@@ -40,7 +53,7 @@ export default function Manage({ secret, data, reload }: ScreenProps) {
             {data.categories.filter((c) => c.parentId === p.id).map((c) => <div key={c.id} style={{ paddingLeft: 16 }}><CatRow id={c.id} name={c.name} parentId={p.id} secret={secret} run={run} siblings={data.categories.filter((x) => x.parentId === p.id).map((x) => x.name)} /></div>)}
           </div>
         ))}</div>
-        <form className="row" onSubmit={(e) => { e.preventDefault(); if (cat.trim()) add(data.categories.filter((c) => (c.parentId ?? '') === parent), cat, async () => { await addCategory(secret, cat, parent || null); setCat('') }) }}>
+        <form className="row" style={{ marginTop: 8 }} onSubmit={(e) => { e.preventDefault(); if (cat.trim()) add(data.categories.filter((c) => (c.parentId ?? '') === parent), cat, async () => { await addCategory(secret, cat, parent || null); setCat('') }) }}>
           <input aria-label="Tên loại chi" style={{ flex: 1, minWidth: 140 }} value={cat} onChange={(e) => setCat(e.target.value)} placeholder="Tên loại chi" />
           <select aria-label="Loại cha" style={{ width: 'auto' }} value={parent} onChange={(e) => setParent(e.target.value)}>
             <option value="">Loại cha (không có)</option>
@@ -49,6 +62,54 @@ export default function Manage({ secret, data, reload }: ScreenProps) {
           <button className="btn primary" disabled={!cat.trim()}>Thêm</button>
         </form>
       </section>
+      <section>
+        <h2>Sao lưu & xuất dữ liệu</h2>
+        <div className="row">
+          <button type="button" className="btn" onClick={() => downloadFile(`${data.name || 'circulardebt'}.csv`, toCsv(data), 'text/csv;charset=utf-8')}>Xuất CSV</button>
+          <button type="button" className="btn" onClick={() => downloadFile(`${data.name || 'circulardebt'}.json`, toJson(data), 'application/json;charset=utf-8')}>Xuất JSON</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function MemberRow({ m, secret, run }: { m: Member; secret: string; run: (f: () => Promise<unknown>) => void }) {
+  const [open, setOpen] = useState(false)
+  const [bin, setBin] = useState(m.bankBin ?? '')
+  const [acc, setAcc] = useState(m.bankAccount ?? '')
+  const [accName, setAccName] = useState(m.bankAccountName ?? '')
+  const bankLabel = m.bankBin ? (VIETNAM_BANKS.find((b) => b.bin === m.bankBin)?.shortName ?? m.bankBin) : ''
+  return (
+    <div style={{ display: 'block' }}>
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <div>
+          <span>{m.name}</span>
+          {m.bankBin && m.bankAccount && <div className="muted">{bankLabel} · {m.bankAccount}</div>}
+        </div>
+        <span className="row">
+          <button type="button" className="btn" onClick={() => { setBin(m.bankBin ?? ''); setAcc(m.bankAccount ?? ''); setAccName(m.bankAccountName ?? ''); setOpen(!open) }}>Ngân hàng</button>
+          <button type="button" className="btn danger" onClick={() => run(() => deleteMember(secret, m.id))}>Xóa</button>
+        </span>
+      </div>
+      {open && (
+        <form className="card" style={{ marginTop: 8 }} onSubmit={(e) => { e.preventDefault(); run(async () => { await updateMemberBank(secret, m.id, bin, acc, accName); setOpen(false) }) }}>
+          <div className="field">
+            <label>Ngân hàng (VietQR)</label>
+            <select value={bin} onChange={(e) => setBin(e.target.value)}>
+              <option value="">Không chọn</option>
+              {VIETNAM_BANKS.map((b) => <option key={b.bin} value={b.bin}>{b.shortName}</option>)}
+            </select>
+          </div>
+          <div className="grid2">
+            <div className="field"><label>Số tài khoản</label><input value={acc} onChange={(e) => setAcc(e.target.value)} placeholder="0123456789" /></div>
+            <div className="field"><label>Tên chủ TK (tùy chọn)</label><input value={accName} onChange={(e) => setAccName(e.target.value)} placeholder="NGUYEN VAN A" /></div>
+          </div>
+          <div className="row">
+            <button className="btn primary">Lưu</button>
+            <button type="button" className="btn" onClick={() => setOpen(false)}>Đóng</button>
+          </div>
+        </form>
+      )}
     </div>
   )
 }

@@ -12,8 +12,14 @@ create table if not exists public.groups (
 create table if not exists public.members (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.groups(id) on delete cascade,
-  name text not null check (length(trim(name)) > 0)
+  name text not null check (length(trim(name)) > 0),
+  bank_bin text,
+  bank_account text,
+  bank_account_name text
 );
+alter table public.members add column if not exists bank_bin text;
+alter table public.members add column if not exists bank_account text;
+alter table public.members add column if not exists bank_account_name text;
 create table if not exists public.categories (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.groups(id) on delete cascade,
@@ -29,8 +35,10 @@ create table if not exists public.transactions (
   category_id uuid references public.categories(id) on delete restrict,
   note text not null default '',
   date date not null,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  deleted_at timestamptz
 );
+alter table public.transactions add column if not exists deleted_at timestamptz;
 create table if not exists public.shares (
   transaction_id uuid not null references public.transactions(id) on delete cascade,
   member_id uuid not null references public.members(id) on delete restrict,
@@ -76,19 +84,36 @@ begin
   if g.id is null then return null; end if;
   return jsonb_build_object(
     'name', g.name,
-    'members', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name) order by name) from public.members where group_id = g.id), '[]'),
+    'members', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', id, 'name', name, 'bankBin', bank_bin, 'bankAccount', bank_account, 'bankAccountName', bank_account_name
+      ) order by name) from public.members where group_id = g.id), '[]'),
     'categories', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'parentId', parent_id) order by name) from public.categories where group_id = g.id), '[]'),
     'transactions', coalesce((select jsonb_agg(jsonb_build_object(
         'id', t.id, 'kind', t.kind, 'payerId', t.payer_id, 'amount', t.amount, 'categoryId', t.category_id,
         'note', t.note, 'date', t.date, 'createdAt', t.created_at,
         'shares', coalesce((select jsonb_agg(jsonb_build_object('memberId', s.member_id, 'amount', s.amount)) from public.shares s where s.transaction_id = t.id), '[]')
-      ) order by t.date desc, t.created_at desc) from public.transactions t where t.group_id = g.id), '[]'));
+      ) order by t.date desc, t.created_at desc) from public.transactions t where t.group_id = g.id and t.deleted_at is null), '[]'),
+    'deletedTransactions', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', t.id, 'kind', t.kind, 'payerId', t.payer_id, 'amount', t.amount, 'categoryId', t.category_id,
+        'note', t.note, 'date', t.date, 'createdAt', t.created_at, 'deletedAt', t.deleted_at,
+        'shares', coalesce((select jsonb_agg(jsonb_build_object('memberId', s.member_id, 'amount', s.amount)) from public.shares s where s.transaction_id = t.id), '[]')
+      ) order by t.deleted_at desc) from public.transactions t where t.group_id = g.id and t.deleted_at is not null and t.deleted_at > now() - interval '30 days'), '[]'));
 end $$;
 
 create or replace function public.add_member(p_secret text, p_name text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
   insert into public.members(group_id, name) values (app_private.gid(p_secret), trim(p_name));
+end $$;
+
+create or replace function public.update_member_bank(p_secret text, p_id uuid, p_bank_bin text, p_bank_account text, p_bank_account_name text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update public.members
+  set bank_bin = nullif(trim(coalesce(p_bank_bin, '')), ''),
+      bank_account = nullif(regexp_replace(coalesce(p_bank_account, ''), '\s+', '', 'g'), ''),
+      bank_account_name = nullif(trim(coalesce(p_bank_account_name, '')), '')
+  where id = p_id and group_id = app_private.gid(p_secret);
 end $$;
 
 create or replace function public.delete_member(p_secret text, p_id uuid) returns void
@@ -175,7 +200,7 @@ begin
     values (g, k, payer, amt, cat, coalesce(p_tx->>'note', ''), (p_tx->>'date')::date) returning id into tid;
   else
     update public.transactions set kind = k, payer_id = payer, amount = amt, category_id = cat,
-      note = coalesce(p_tx->>'note', ''), date = (p_tx->>'date')::date where id = tid and group_id = g;
+      note = coalesce(p_tx->>'note', ''), date = (p_tx->>'date')::date where id = tid and group_id = g and deleted_at is null;
     if not found then raise exception 'Không tìm thấy giao dịch'; end if;
     delete from public.shares where transaction_id = tid;
   end if;
@@ -186,12 +211,27 @@ end $$;
 create or replace function public.delete_transaction(p_secret text, p_id uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
-  delete from public.transactions where id = p_id and group_id = app_private.gid(p_secret);
+  update public.transactions set deleted_at = now()
+  where id = p_id and group_id = app_private.gid(p_secret) and deleted_at is null;
+end $$;
+
+create or replace function public.restore_transaction(p_secret text, p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update public.transactions set deleted_at = null
+  where id = p_id and group_id = app_private.gid(p_secret) and deleted_at is not null;
+end $$;
+
+create or replace function public.purge_transaction(p_secret text, p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  delete from public.transactions
+  where id = p_id and group_id = app_private.gid(p_secret) and deleted_at is not null;
 end $$;
 
 revoke execute on all functions in schema public from public;
 grant execute on function
-  public.create_group(text), public.get_group(text), public.add_member(text, text), public.delete_member(text, uuid),
+  public.create_group(text), public.get_group(text), public.add_member(text, text), public.update_member_bank(text, uuid, text, text, text), public.delete_member(text, uuid),
   public.add_category(text, text, uuid), public.rename_category(text, uuid, text, uuid), public.delete_category(text, uuid),
-  public.save_transaction(text, jsonb), public.delete_transaction(text, uuid)
+  public.save_transaction(text, jsonb), public.delete_transaction(text, uuid), public.restore_transaction(text, uuid), public.purge_transaction(text, uuid)
 to anon;
