@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { formatVnd } from '../lib/money'
+import { layoutArrows } from '../lib/graphLayout'
 import type { Arrow, Member } from '../types'
 
 type P = { x: number; y: number }
@@ -32,12 +32,7 @@ export default function DebtGraph({ members, arrows, selected, onSelectMember, o
 
   const vw = W / view.scale
   const vh = H / view.scale
-
-  const groups = new Map<string, Arrow[]>()
-  for (const a of arrows) {
-    const k = [a.from, a.to].sort().join('|')
-    groups.set(k, [...(groups.get(k) ?? []), a])
-  }
+  const laid = layoutArrows(arrows, positions, { nodeRadius: R, canvasSize: W })
 
   function toLocal(e: React.PointerEvent): P {
     const pt = svg.current!.createSVGPoint()
@@ -80,31 +75,28 @@ export default function DebtGraph({ members, arrows, selected, onSelectMember, o
       }}
       onPointerCancel={() => { drag.current = null; pan.current = null }}>
       <defs>
-        <marker id="ah" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--muted)" /></marker>
-        <marker id="ahs" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--green)" /></marker>
+        <marker id="ah" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="var(--muted)" /></marker>
+        <marker id="ahs" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="var(--green)" /></marker>
       </defs>
-      {[...groups.values()].flatMap((list) => list.map((a, i) => {
-        const [lo, hi] = [a.from, a.to].sort()
-        const p1 = pos(a.from), p2 = pos(a.to), l = pos(lo), h = pos(hi)
-        const dx = h.x - l.x, dy = h.y - l.y, len = Math.hypot(dx, dy) || 1
-        const off = (i - (list.length - 1) / 2) * 56
-        const c = { x: (p1.x + p2.x) / 2 - (dy / len) * off, y: (p1.y + p2.y) / 2 + (dx / len) * off }
-        const trim = (from: P, r: number) => { const vx = c.x - from.x, vy = c.y - from.y, v = Math.hypot(vx, vy) || 1; return { x: from.x + (vx / v) * r, y: from.y + (vy / v) * r } }
-        const s = trim(p1, R + 2)
-        const t = trim(p2, R + 7)
-        const m = { x: 0.25 * s.x + 0.5 * c.x + 0.25 * t.x, y: 0.25 * s.y + 0.5 * c.y + 0.25 * t.y }
-        const label = formatVnd(a.amount)
-        const w = label.length * 6.6 + 12
+      {laid.map((item) => {
+        const { arrow: a, index: i, s, c, t } = item
         const hot = !!selected
         return (
-          <g key={a.from + a.to + i + a.entries[0].txId} opacity={shown(a) ? 1 : 0.15} style={{ cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); onSelectArrow(a) }}>
+          <g key={`line-${a.from}-${a.to}-${i}-${a.entries[0]?.txId ?? ''}`} opacity={shown(a) ? 1 : 0.15} style={{ cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); onSelectArrow(a) }}>
             <path d={`M${s.x},${s.y} Q${c.x},${c.y} ${t.x},${t.y}`} fill="none" stroke="transparent" strokeWidth={18} />
             <path d={`M${s.x},${s.y} Q${c.x},${c.y} ${t.x},${t.y}`} fill="none" stroke={hot ? 'var(--green)' : 'var(--muted)'} strokeWidth={1.5 + 3 * (a.amount / max)} markerEnd={hot ? 'url(#ahs)' : 'url(#ah)'} />
-            <rect x={m.x - w / 2} y={m.y - 10} width={w} height={20} rx={4} fill="var(--bg)" stroke="var(--line)" />
-            <text x={m.x} y={m.y + 4} textAnchor="middle" fontSize={11} fontWeight={700} fill="var(--ink)">{label}</text>
           </g>
         )
-      }))}
+      })}
+      {laid.map((item) => {
+        const { arrow: a, index: i, label, lx, ly, lw, lh } = item
+        return (
+          <g key={`lbl-${a.from}-${a.to}-${i}-${a.entries[0]?.txId ?? ''}`} opacity={shown(a) ? 1 : 0.15} style={{ cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); onSelectArrow(a) }}>
+            <rect x={lx - lw / 2} y={ly - lh / 2} width={lw} height={lh} rx={4} fill="var(--bg)" stroke="var(--line)" />
+            <text x={lx} y={ly + 4} textAnchor="middle" fontSize={11} fontWeight={700} fill="var(--ink)">{label}</text>
+          </g>
+        )
+      })}
       {members.map((m) => {
         const p = pos(m.id)
         const linked = !selected || m.id === selected || arrows.some((a) => (a.from === selected && a.to === m.id) || (a.to === selected && a.from === m.id))
