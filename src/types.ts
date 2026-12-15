@@ -2,9 +2,7 @@ export type TxKind = 'expense' | 'loan' | 'repayment'
 export interface Member {
   id: string
   name: string
-  bankBin?: string | null
-  bankAccount?: string | null
-  bankAccountName?: string | null
+  qrImage?: string | null
 }
 export interface Category { id: string; name: string; parentId: string | null }
 export interface Share { memberId: string; amount: number }

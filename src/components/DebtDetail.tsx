@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { NettingExplanation } from '../lib/debts'
 import { formatVnd } from '../lib/money'
-import { VIETNAM_BANKS, buildVietQrUrl } from '../lib/vietqr'
+import { isValidQrDataUrl } from '../lib/qrImage'
 import type { Arrow, Member } from '../types'
 
 interface Props {
@@ -18,22 +18,12 @@ interface Props {
 export default function DebtDetail({ members, arrows, selectedArrow, title, empty, notes, onSettle, nettingInfo }: Props) {
   const [showQr, setShowQr] = useState(true)
   const [showNet, setShowNet] = useState(false)
-  const [copiedStk, setCopiedStk] = useState(false)
   const member = (id: string) => members.find((m) => m.id === id)
   const name = (id: string) => member(id)?.name ?? '?'
   const rows = arrows.flatMap((a) => a.entries).sort((x, y) => y.date.localeCompare(x.date))
 
   const receiver = selectedArrow ? member(selectedArrow.to) : undefined
-  const qrUrl = selectedArrow && receiver
-    ? buildVietQrUrl({
-      bankBin: receiver.bankBin,
-      bankAccount: receiver.bankAccount,
-      bankAccountName: receiver.bankAccountName,
-      amount: selectedArrow.amount,
-      info: `${name(selectedArrow.from)} tra ${name(selectedArrow.to)}`,
-    })
-    : null
-  const bankLabel = receiver?.bankBin ? (VIETNAM_BANKS.find((b) => b.bin === receiver.bankBin)?.shortName ?? receiver.bankBin) : ''
+  const qrUrl = selectedArrow && receiver && isValidQrDataUrl(receiver.qrImage) ? receiver.qrImage : null
 
   return (
     <div>
@@ -49,21 +39,13 @@ export default function DebtDetail({ members, arrows, selectedArrow, title, empt
           {qrUrl ? (
             <>
               <div className="row" style={{ justifyContent: 'space-between' }}>
-                <div>
-                  <div><b>{bankLabel}</b> · {receiver.bankAccount}</div>
-                  {receiver.bankAccountName && <div className="muted">{receiver.bankAccountName}</div>}
-                </div>
-                <div className="row">
-                  <button type="button" className="btn" onClick={async () => {
-                    try { await navigator.clipboard.writeText(receiver.bankAccount ?? ''); setCopiedStk(true); setTimeout(() => setCopiedStk(false), 1500) } catch { /* ignore */ }
-                  }}>{copiedStk ? 'Đã chép' : 'Chép STK'}</button>
-                  <button type="button" className="btn" onClick={() => setShowQr(!showQr)}>{showQr ? 'Ẩn QR' : 'Hiện QR'}</button>
-                </div>
+                <b>Ảnh QR của {receiver.name}</b>
+                <button type="button" className="btn" onClick={() => setShowQr(!showQr)}>{showQr ? 'Ẩn QR' : 'Hiện QR'}</button>
               </div>
-              {showQr && <img src={qrUrl} alt={`VietQR ${name(selectedArrow.to)}`} />}
+              {showQr && <img src={qrUrl} alt={`QR ${receiver.name}`} />}
             </>
           ) : (
-            <div className="muted">Chưa có thông tin ngân hàng của {receiver.name}. Thêm ở tab “Loại & thành viên” để tạo VietQR.</div>
+            <div className="muted">Chưa có ảnh QR của {receiver.name}. Tải ảnh lên ở tab “Loại & thành viên”.</div>
           )}
         </div>
       )}

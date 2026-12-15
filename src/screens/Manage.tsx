@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { addCategory, addMember, deleteCategory, deleteMember, renameCategory, updateMemberBank } from '../api'
+import { addCategory, addMember, deleteCategory, deleteMember, renameCategory, updateMemberQr } from '../api'
 import { toCsv, toJson } from '../lib/export'
-import { VIETNAM_BANKS } from '../lib/vietqr'
+import { compressQrImage, isValidQrDataUrl } from '../lib/qrImage'
 import type { Member } from '../types'
 import type { ScreenProps } from './props'
 
@@ -75,40 +75,54 @@ export default function Manage({ secret, data, reload }: ScreenProps) {
 
 function MemberRow({ m, secret, run }: { m: Member; secret: string; run: (f: () => Promise<unknown>) => void }) {
   const [open, setOpen] = useState(false)
-  const [bin, setBin] = useState(m.bankBin ?? '')
-  const [acc, setAcc] = useState(m.bankAccount ?? '')
-  const [accName, setAccName] = useState(m.bankAccountName ?? '')
-  const bankLabel = m.bankBin ? (VIETNAM_BANKS.find((b) => b.bin === m.bankBin)?.shortName ?? m.bankBin) : ''
+  const [busy, setBusy] = useState(false)
+  const [qrErr, setQrErr] = useState('')
+  const hasQr = isValidQrDataUrl(m.qrImage)
+
+  async function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || busy) return
+    setQrErr(''); setBusy(true)
+    try {
+      const dataUrl = await compressQrImage(file)
+      await updateMemberQr(secret, m.id, dataUrl)
+      run(async () => {})
+      setOpen(false)
+    } catch (err) {
+      setQrErr((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div style={{ display: 'block' }}>
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <div>
           <span>{m.name}</span>
-          {m.bankBin && m.bankAccount && <div className="muted">{bankLabel} · {m.bankAccount}</div>}
+          {hasQr && <div className="muted">Đã có ảnh QR</div>}
         </div>
         <span className="row">
-          <button type="button" className="btn" onClick={() => { setBin(m.bankBin ?? ''); setAcc(m.bankAccount ?? ''); setAccName(m.bankAccountName ?? ''); setOpen(!open) }}>Ngân hàng</button>
+          <button type="button" className="btn" onClick={() => { setQrErr(''); setOpen(!open) }}>Ảnh QR</button>
           <button type="button" className="btn danger" onClick={() => run(() => deleteMember(secret, m.id))}>Xóa</button>
         </span>
       </div>
       {open && (
-        <form className="card" style={{ marginTop: 8 }} onSubmit={(e) => { e.preventDefault(); run(async () => { await updateMemberBank(secret, m.id, bin, acc, accName); setOpen(false) }) }}>
+        <div className="card" style={{ marginTop: 8 }}>
+          {hasQr && <img src={m.qrImage!} alt={`QR ${m.name}`} style={{ display: 'block', maxWidth: 200, width: '100%', margin: '0 auto 10px', borderRadius: 4, background: '#fff' }} />}
           <div className="field">
-            <label>Ngân hàng (VietQR)</label>
-            <select value={bin} onChange={(e) => setBin(e.target.value)}>
-              <option value="">Không chọn</option>
-              {VIETNAM_BANKS.map((b) => <option key={b.bin} value={b.bin}>{b.shortName}</option>)}
-            </select>
+            <label htmlFor={`qr-${m.id}`}>{hasQr ? 'Thay ảnh QR ngân hàng' : 'Tải ảnh QR ngân hàng'}</label>
+            <input id={`qr-${m.id}`} type="file" accept="image/*" disabled={busy} onChange={onPickFile} />
           </div>
-          <div className="grid2">
-            <div className="field"><label>Số tài khoản</label><input value={acc} onChange={(e) => setAcc(e.target.value)} placeholder="0123456789" /></div>
-            <div className="field"><label>Tên chủ TK (tùy chọn)</label><input value={accName} onChange={(e) => setAccName(e.target.value)} placeholder="NGUYEN VAN A" /></div>
-          </div>
+          {qrErr && <div className="err" role="alert">{qrErr}</div>}
           <div className="row">
-            <button className="btn primary">Lưu</button>
-            <button type="button" className="btn" onClick={() => setOpen(false)}>Đóng</button>
+            {hasQr && (
+              <button type="button" className="btn danger" disabled={busy} onClick={() => run(async () => { await updateMemberQr(secret, m.id, null); setOpen(false) })}>Xóa ảnh QR</button>
+            )}
+            <button type="button" className="btn" disabled={busy} onClick={() => setOpen(false)}>Đóng</button>
           </div>
-        </form>
+        </div>
       )}
     </div>
   )

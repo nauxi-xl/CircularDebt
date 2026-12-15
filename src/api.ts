@@ -48,8 +48,8 @@ async function mutate<T>(secret: string, fn: string, args: Record<string, unknow
 export const createGroup = (name: string) => rpc<string>('create_group', { p_name: name })
 export const fetchGroup = (secret: string) => rpc<GroupData | null>('get_group', { p_secret: secret })
 export const addMember = (secret: string, name: string) => mutate<void>(secret, 'add_member', { p_secret: secret, p_name: name })
-export const updateMemberBank = (secret: string, id: string, bankBin: string, bankAccount: string, bankAccountName: string) =>
-  mutate<void>(secret, 'update_member_bank', { p_secret: secret, p_id: id, p_bank_bin: bankBin, p_bank_account: bankAccount, p_bank_account_name: bankAccountName })
+export const updateMemberQr = (secret: string, id: string, qrImage: string | null) =>
+  mutate<void>(secret, 'update_member_qr', { p_secret: secret, p_id: id, p_qr_image: qrImage })
 export const deleteMember = (secret: string, id: string) => mutate<void>(secret, 'delete_member', { p_secret: secret, p_id: id })
 export const addCategory = (secret: string, name: string, parentId: string | null) =>
   mutate<string>(secret, 'add_category', { p_secret: secret, p_name: name, p_parent: parentId })

@@ -13,13 +13,9 @@ create table if not exists public.members (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.groups(id) on delete cascade,
   name text not null check (length(trim(name)) > 0),
-  bank_bin text,
-  bank_account text,
-  bank_account_name text
+  qr_image text
 );
-alter table public.members add column if not exists bank_bin text;
-alter table public.members add column if not exists bank_account text;
-alter table public.members add column if not exists bank_account_name text;
+alter table public.members add column if not exists qr_image text;
 create table if not exists public.categories (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.groups(id) on delete cascade,
@@ -85,7 +81,7 @@ begin
   return jsonb_build_object(
     'name', g.name,
     'members', coalesce((select jsonb_agg(jsonb_build_object(
-        'id', id, 'name', name, 'bankBin', bank_bin, 'bankAccount', bank_account, 'bankAccountName', bank_account_name
+        'id', id, 'name', name, 'qrImage', qr_image
       ) order by name) from public.members where group_id = g.id), '[]'),
     'categories', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'parentId', parent_id) order by name) from public.categories where group_id = g.id), '[]'),
     'transactions', coalesce((select jsonb_agg(jsonb_build_object(
@@ -106,13 +102,16 @@ begin
   insert into public.members(group_id, name) values (app_private.gid(p_secret), trim(p_name));
 end $$;
 
-create or replace function public.update_member_bank(p_secret text, p_id uuid, p_bank_bin text, p_bank_account text, p_bank_account_name text) returns void
+drop function if exists public.update_member_bank(text, uuid, text, text, text);
+create or replace function public.update_member_qr(p_secret text, p_id uuid, p_qr_image text) returns void
 language plpgsql security definer set search_path = '' as $$
+declare q text := nullif(trim(coalesce(p_qr_image, '')), '');
 begin
+  if q is not null and (length(q) > 350000 or q !~ '^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$') then
+    raise exception 'Ảnh QR không hợp lệ hoặc quá lớn';
+  end if;
   update public.members
-  set bank_bin = nullif(trim(coalesce(p_bank_bin, '')), ''),
-      bank_account = nullif(regexp_replace(coalesce(p_bank_account, ''), '\s+', '', 'g'), ''),
-      bank_account_name = nullif(trim(coalesce(p_bank_account_name, '')), '')
+  set qr_image = q
   where id = p_id and group_id = app_private.gid(p_secret);
 end $$;
 
@@ -231,7 +230,9 @@ end $$;
 
 revoke execute on all functions in schema public from public;
 grant execute on function
-  public.create_group(text), public.get_group(text), public.add_member(text, text), public.update_member_bank(text, uuid, text, text, text), public.delete_member(text, uuid),
+  public.create_group(text), public.get_group(text), public.add_member(text, text), public.update_member_qr(text, uuid, text), public.delete_member(text, uuid),
   public.add_category(text, text, uuid), public.rename_category(text, uuid, text, uuid), public.delete_category(text, uuid),
   public.save_transaction(text, jsonb), public.delete_transaction(text, uuid), public.restore_transaction(text, uuid), public.purge_transaction(text, uuid)
 to anon;
+
+notify pgrst, 'reload schema';
