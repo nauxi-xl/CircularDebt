@@ -5,6 +5,7 @@ import {
   defaultTransferMemo,
   enrichVietQrPayload,
   extractVietQrInfo,
+  findBankByBin,
   parseEmvTlv,
   stripVietnamese,
 } from './vietqr'
@@ -47,7 +48,8 @@ describe('vietqr', () => {
     expect(extractVietQrInfo(corrupted)).toBeNull()
   })
 
-  it('creates concise default memo', () => {
+  it('creates concise default memo and resolves MoMo BIN', () => {
     expect(defaultTransferMemo('Đà Lạt 2026', 'An', 'Bình')).toBe('Da Lat 2026 An tra Binh')
+    expect(findBankByBin('971025')?.shortName).toBe('MoMo')
   })
 })

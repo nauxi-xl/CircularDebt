@@ -40,6 +40,7 @@ export const VIETNAM_BANKS: BankInfo[] = [
   { bin: '546034', shortName: 'Cake by VPBank', name: 'NH số Cake by VPBank' },
   { bin: '546035', shortName: 'Ubank by VPBank', name: 'NH số Ubank by VPBank' },
   { bin: '963388', shortName: 'Timo', name: 'NH số Timo by BVBank' },
+  { bin: '971025', shortName: 'MoMo', name: 'Ví điện tử MoMo (CTCP Dịch Vụ Di Động Trực Tuyến)' },
 ]
 
 export function findBankByBin(bin: string): BankInfo | undefined {
