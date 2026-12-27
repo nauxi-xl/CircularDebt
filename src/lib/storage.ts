@@ -53,3 +53,31 @@ export function loadMyMemberId(secret: string): string | null {
 export function saveMyMemberId(secret: string, memberId: string | null): void {
   saveGroupPref(secret, 'me', memberId)
 }
+
+export interface GroupSnapshot<T> {
+  data: T
+  cachedAt: number
+}
+
+export function saveGroupSnapshot<T>(secret: string, data: T): void {
+  const hk = hashedKey(secret, 'snapshot')
+  try {
+    const payload: GroupSnapshot<T> = { data, cachedAt: Date.now() }
+    localStorage.setItem(hk, JSON.stringify(payload))
+  } catch {
+    // Ignore QuotaExceededError or private browsing restrictions
+  }
+}
+
+export function loadGroupSnapshot<T>(secret: string): GroupSnapshot<T> | null {
+  const hk = hashedKey(secret, 'snapshot')
+  try {
+    const raw = localStorage.getItem(hk)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as GroupSnapshot<T>
+    if (parsed && parsed.data && typeof parsed.cachedAt === 'number') return parsed
+  } catch {
+    // Ignore malformed JSON
+  }
+  return null
+}

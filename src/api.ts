@@ -54,8 +54,19 @@ export const addMember = (secret: string, name: string, viewSecret?: string) =>
 export const renameMember = (secret: string, id: string, name: string, viewSecret?: string) =>
   mutate<void>(secret, 'rename_member', { p_secret: secret, p_id: id, p_name: name }, viewSecret)
 
-export const updateMemberQr = (secret: string, id: string, qrImage: string | null, viewSecret?: string) =>
-  mutate<void>(secret, 'update_member_qr', { p_secret: secret, p_id: id, p_qr_image: qrImage }, viewSecret)
+export const updateMemberQr = (
+  secret: string,
+  id: string,
+  qrImage: string | null,
+  qrPayload?: string | null,
+  viewSecret?: string
+) =>
+  mutate<void>(
+    secret,
+    'update_member_qr',
+    { p_secret: secret, p_id: id, p_qr_image: qrImage, p_qr_payload: qrPayload ?? null },
+    viewSecret
+  )
 
 export const deleteMember = (secret: string, id: string, viewSecret?: string) =>
   mutate<void>(secret, 'delete_member', { p_secret: secret, p_id: id }, viewSecret)

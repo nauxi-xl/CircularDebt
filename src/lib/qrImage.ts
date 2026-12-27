@@ -32,7 +32,12 @@ export async function loadImageFromFile(file: File): Promise<HTMLImageElement> {
   })
 }
 
-export function detectQrCropBox(img: HTMLImageElement): CropRect | null {
+export interface QrScanResult {
+  rect: CropRect
+  payload: string
+}
+
+export function scanQrFromImage(img: HTMLImageElement): QrScanResult | null {
   const iw = img.naturalWidth || img.width
   const ih = img.naturalHeight || img.height
   if (!iw || !ih) return null
@@ -79,12 +84,31 @@ export function detectQrCropBox(img: HTMLImageElement): CropRect | null {
   const cy = (minY + maxY) / 2
 
   return {
-    x: (cx - totalSide / 2) / sw,
-    y: (cy - totalSide / 2) / sh,
-    w: totalSide / sw,
-    h: totalSide / sh,
-    size: totalSide / Math.min(sw, sh),
+    rect: {
+      x: (cx - totalSide / 2) / sw,
+      y: (cy - totalSide / 2) / sh,
+      w: totalSide / sw,
+      h: totalSide / sh,
+      size: totalSide / Math.min(sw, sh),
+    },
+    payload: code.data ?? '',
   }
+}
+
+export function detectQrCropBox(img: HTMLImageElement): CropRect | null {
+  return scanQrFromImage(img)?.rect ?? null
+}
+
+export async function decodeQrPayloadFromDataUrl(dataUrl: string): Promise<string | null> {
+  if (!isValidQrDataUrl(dataUrl)) return null
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image()
+    el.onload = () => resolve(el)
+    el.onerror = () => resolve(null)
+    el.src = dataUrl
+  })
+  if (!img) return null
+  return scanQrFromImage(img)?.payload ?? null
 }
 
 export function renderCroppedQr(img: HTMLImageElement, rect: CropRect | null): string {

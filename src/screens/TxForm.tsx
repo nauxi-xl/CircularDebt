@@ -1,10 +1,12 @@
-import { ArrowLeftRight, Check, Plus } from 'lucide-react'
+import { ArrowLeftRight, Check, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { addCategory, saveTx } from '../api'
 import { pairDebtInfo } from '../lib/debts'
+import { computeItemizedShares } from '../lib/itemized'
 import { formatVnd, formatVndInput, parseVnd } from '../lib/money'
+import { parseQuickTx } from '../lib/quickParse'
 import { splitEqual, splitWeighted } from '../lib/split'
-import type { Share, Tx, TxKind } from '../types'
+import type { ExtraSplitMode, Share, Tx, TxItemized, TxKind } from '../types'
 import type { ScreenProps } from './props'
 
 export interface TxPrefill {
@@ -12,13 +14,25 @@ export interface TxPrefill {
   payerId: string
   otherId?: string
   amount: number
+  categoryId?: string | null
   note?: string
   isNettingSettlement?: boolean
+  shares?: Share[]
+  itemized?: TxItemized | null
 }
 
-type SplitMode = 'equal' | 'ratio' | 'custom'
+type SplitMode = 'equal' | 'ratio' | 'custom' | 'itemized'
 const KINDS: [TxKind, string][] = [['expense', 'Chi chung'], ['loan', 'Cho mượn'], ['repayment', 'Trả nợ']]
 const today = () => new Date().toLocaleDateString('sv')
+
+interface ItemDraft {
+  id: string
+  name: string
+  amountStr: string
+  memberIds: string[]
+}
+
+const uid = () => Math.random().toString(36).slice(2, 9)
 
 export default function TxForm({
   secret,
@@ -34,23 +48,56 @@ export default function TxForm({
   const ids = data.members.map((m) => m.id)
   const amtRef = useRef<HTMLInputElement>(null)
 
+  const initialItemized = tx?.itemized ?? prefill?.itemized ?? null
+  const initialShares = tx?.shares ?? prefill?.shares ?? []
+
+  const [quickInput, setQuickInput] = useState('')
   const [kind, setKind] = useState<TxKind>(tx?.kind ?? prefill?.kind ?? 'expense')
   const [payer, setPayer] = useState(tx?.payerId ?? prefill?.payerId ?? myMemberId ?? ids[0] ?? '')
-  const [other, setOther] = useState(tx && tx.kind !== 'expense' ? tx.shares[0]?.memberId ?? '' : prefill?.otherId ?? '')
-  const [amount, setAmount] = useState(tx ? formatVndInput(String(tx.amount)) : prefill ? formatVndInput(String(prefill.amount)) : '')
+  const [other, setOther] = useState(
+    tx && tx.kind !== 'expense' ? tx.shares[0]?.memberId ?? '' : prefill?.otherId ?? ''
+  )
+  const [amount, setAmount] = useState(
+    tx ? formatVndInput(String(tx.amount)) : prefill ? formatVndInput(String(prefill.amount)) : ''
+  )
   const [date, setDate] = useState(tx?.date ?? today())
   const [note, setNote] = useState(tx?.note ?? prefill?.note ?? '')
-  const [cat, setCat] = useState(tx?.categoryId ?? '')
+  const [cat, setCat] = useState(tx?.categoryId ?? prefill?.categoryId ?? '')
   const [newCat, setNewCat] = useState('')
   const [newParent, setNewParent] = useState('')
-  const [part, setPart] = useState<string[]>(tx && tx.kind === 'expense' ? tx.shares.map((s) => s.memberId) : ids)
+  const [part, setPart] = useState<string[]>(
+    (tx && tx.kind === 'expense') || (prefill?.kind === 'expense' && initialShares.length > 0)
+      ? initialShares.map((s) => s.memberId)
+      : ids
+  )
   const [mode, setMode] = useState<SplitMode>(
-    tx && tx.kind === 'expense' && new Set(tx.shares.map((s) => s.amount)).size > 1 ? 'custom' : 'equal'
+    initialItemized && initialItemized.items.length > 0
+      ? 'itemized'
+      : (tx?.kind === 'expense' || prefill?.kind === 'expense') && new Set(initialShares.map((s) => s.amount)).size > 1
+        ? 'custom'
+        : 'equal'
   )
   const [amts, setAmts] = useState<Record<string, string>>(
-    Object.fromEntries((tx?.shares ?? []).map((s) => [s.memberId, formatVndInput(String(s.amount))]))
+    Object.fromEntries(initialShares.map((s) => [s.memberId, formatVndInput(String(s.amount))]))
   )
   const [ratios, setRatios] = useState<Record<string, string>>(Object.fromEntries(ids.map((id) => [id, '1'])))
+  const [items, setItems] = useState<ItemDraft[]>(
+    initialItemized && initialItemized.items.length > 0
+      ? initialItemized.items.map((it) => ({
+          id: it.id || uid(),
+          name: it.name,
+          amountStr: formatVndInput(String(it.amount)),
+          memberIds: it.memberIds,
+        }))
+      : [{ id: uid(), name: '', amountStr: '', memberIds: ids }]
+  )
+  const [extraFeeStr, setExtraFeeStr] = useState(
+    initialItemized && initialItemized.extraFee > 0 ? formatVndInput(String(initialItemized.extraFee)) : ''
+  )
+  const [discountStr, setDiscountStr] = useState(
+    initialItemized && initialItemized.discount > 0 ? formatVndInput(String(initialItemized.discount)) : ''
+  )
+  const [extraMode, setExtraMode] = useState<ExtraSplitMode>(initialItemized?.extraMode ?? 'proportional')
   const [isNettingSettlement, setIsNettingSettlement] = useState(
     !!(tx?.isNettingSettlement ?? prefill?.isNettingSettlement)
   )
@@ -61,9 +108,32 @@ export default function TxForm({
   useEffect(() => {
     setErr('')
     setAllowOverpay(false)
-  }, [kind, payer, other, amount, date, cat, newCat, part, mode, amts, ratios])
+  }, [kind, payer, other, amount, date, cat, newCat, part, mode, amts, ratios, items, extraFeeStr, discountStr, extraMode])
 
-  const total = parseVnd(amount)
+  const itemizedPayload = useMemo<TxItemized>(() => ({
+    items: items.map((it) => ({
+      id: it.id,
+      name: it.name.trim(),
+      amount: parseVnd(it.amountStr) ?? 0,
+      memberIds: it.memberIds,
+    })),
+    extraFee: parseVnd(extraFeeStr) ?? 0,
+    discount: parseVnd(discountStr) ?? 0,
+    extraMode,
+  }), [items, extraFeeStr, discountStr, extraMode])
+
+  const itemizedRes = useMemo(
+    () => computeItemizedShares(itemizedPayload, payer),
+    [itemizedPayload, payer]
+  )
+
+  const total = kind === 'expense' && mode === 'itemized'
+    ? (itemizedRes.total > 0 ? itemizedRes.total : null)
+    : parseVnd(amount)
+  const quickDraft = useMemo(
+    () => (!tx && quickInput.trim() ? parseQuickTx(quickInput, data.members, data.categories, myMemberId) : null),
+    [tx, quickInput, data.members, data.categories, myMemberId]
+  )
   const parents = data.categories.filter((c) => !c.parentId)
   const customSum = part.reduce((s, id) => s + (parseVnd(amts[id] ?? '') ?? 0), 0)
   const diff = total === null ? null : total - customSum
@@ -95,27 +165,37 @@ export default function TxForm({
     if (!payer) return setErr('Chọn người trả tiền.')
 
     let shares: Share[]
+    let savedItemized: TxItemized | null = null
     if (kind === 'expense') {
-      if (part.length === 0) return setErr('Chọn ít nhất một người tham gia.')
-      if (mode === 'custom') {
-        const bad = part.find((id) => {
-          const raw = (amts[id] ?? '').trim()
-          return raw !== '' && raw !== '0' && parseVnd(raw) === null
-        })
-        if (bad) return setErr(`Số tiền của ${name(bad)} không hợp lệ.`)
-        shares = part
-          .map((memberId) => ({ memberId, amount: parseVnd(amts[memberId] ?? '') ?? 0 }))
-          .filter((s) => s.amount > 0)
-        if (shares.length === 0) return setErr('Nhập số tiền cho ít nhất một người.')
-        if (diff !== 0) return setErr(`Tổng các phần lệch ${formatVnd(Math.abs(diff!))} so với số tiền.`)
-      } else if (mode === 'ratio') {
-        if (ratioWeights.some((w) => !Number.isFinite(w.weight) || w.weight < 0)) {
-          return setErr('Tỷ lệ/phần phải là số không âm.')
+      if (mode === 'itemized') {
+        if (itemizedRes.error) return setErr(itemizedRes.error)
+        shares = itemizedRes.shares
+        savedItemized = {
+          ...itemizedPayload,
+          items: itemizedPayload.items.filter((it) => it.amount > 0 && it.memberIds.length > 0),
         }
-        shares = ratioShares
-        if (shares.length === 0) return setErr('Nhập tỷ lệ lớn hơn 0 cho ít nhất một người.')
       } else {
-        shares = splitEqual(total, part, payer)
+        if (part.length === 0) return setErr('Chọn ít nhất một người tham gia.')
+        if (mode === 'custom') {
+          const bad = part.find((id) => {
+            const raw = (amts[id] ?? '').trim()
+            return raw !== '' && raw !== '0' && parseVnd(raw) === null
+          })
+          if (bad) return setErr(`Số tiền của ${name(bad)} không hợp lệ.`)
+          shares = part
+            .map((memberId) => ({ memberId, amount: parseVnd(amts[memberId] ?? '') ?? 0 }))
+            .filter((s) => s.amount > 0)
+          if (shares.length === 0) return setErr('Nhập số tiền cho ít nhất một người.')
+          if (diff !== 0) return setErr(`Tổng các phần lệch ${formatVnd(Math.abs(diff!))} so với số tiền.`)
+        } else if (mode === 'ratio') {
+          if (ratioWeights.some((w) => !Number.isFinite(w.weight) || w.weight < 0)) {
+            return setErr('Tỷ lệ/phần phải là số không âm.')
+          }
+          shares = ratioShares
+          if (shares.length === 0) return setErr('Nhập tỷ lệ lớn hơn 0 cho ít nhất một người.')
+        } else {
+          shares = splitEqual(total, part, payer)
+        }
       }
     } else {
       if (!other) return setErr(kind === 'loan' ? 'Chọn người mượn.' : 'Chọn người nhận.')
@@ -146,6 +226,7 @@ export default function TxForm({
           date,
           isNettingSettlement: kind === 'repayment' ? isNettingSettlement : false,
           updatedByName: myMemberName ?? undefined,
+          itemized: kind === 'expense' ? savedItemized : null,
           shares,
         },
         data.viewSecret
@@ -155,6 +236,9 @@ export default function TxForm({
         setAmount('')
         setNote('')
         setAmts({})
+        setItems([{ id: uid(), name: '', amountStr: '', memberIds: ids }])
+        setExtraFeeStr('')
+        setDiscountStr('')
         setAllowOverpay(false)
         setBusy(false)
         onToast('Đã lưu giao dịch. Tiếp tục nhập khoản mới.')
@@ -187,6 +271,54 @@ export default function TxForm({
     </div>
   )
 
+  function applyQuickDraft() {
+    if (!quickDraft) return
+    setKind(quickDraft.kind)
+    setPayer(quickDraft.payerId)
+    if (quickDraft.kind !== 'expense') {
+      setOther(quickDraft.otherId)
+    } else {
+      setPart(quickDraft.participantIds)
+      if (mode === 'itemized') setMode('equal')
+    }
+    if (quickDraft.amount !== null) setAmount(formatVndInput(String(quickDraft.amount)))
+    if (quickDraft.categoryId) setCat(quickDraft.categoryId)
+    if (quickDraft.note) setNote(quickDraft.note)
+    setQuickInput('')
+  }
+
+  async function saveQuickDirectly() {
+    if (!quickDraft || !quickDraft.ready || quickDraft.amount === null || busy) return
+    setBusy(true); setErr('')
+    try {
+      const shares = quickDraft.kind === 'expense'
+        ? splitEqual(quickDraft.amount, quickDraft.participantIds, quickDraft.payerId)
+        : [{ memberId: quickDraft.otherId, amount: quickDraft.amount }]
+      await saveTx(
+        secret,
+        {
+          kind: quickDraft.kind,
+          payerId: quickDraft.payerId,
+          amount: quickDraft.amount,
+          categoryId: quickDraft.kind === 'expense' && quickDraft.categoryId ? quickDraft.categoryId : null,
+          note: quickDraft.note,
+          date,
+          isNettingSettlement: false,
+          updatedByName: myMemberName ?? undefined,
+          shares,
+        },
+        data.viewSecret
+      )
+      setQuickInput('')
+      await reload()
+      onToast('Đã lưu nhanh giao dịch.')
+      onDone(false)
+    } catch (e) {
+      setErr((e as Error).message)
+      setBusy(false)
+    }
+  }
+
   return (
     <form
       onSubmit={(e) => {
@@ -195,6 +327,44 @@ export default function TxForm({
       }}
       style={{ maxWidth: 540 }}
     >
+      {!tx && (
+        <div className="card quick-bar">
+          <label htmlFor="quick-tx" className="quick-label">
+            <Sparkles size={14} />Nhập nhanh 1 dòng (tùy chọn)
+          </label>
+          <input
+            id="quick-tx"
+            value={quickInput}
+            onChange={(e) => setQuickInput(e.target.value)}
+            placeholder="VD: An trả lẩu 450k cho An Bình Chi · hoặc cafe 120k trừ Minh"
+          />
+          {quickDraft && (
+            <div className="quick-preview">
+              {quickDraft.ready && quickDraft.amount !== null ? (
+                <>
+                  <div className="muted" style={{ flex: 1 }}>
+                    <b>{quickDraft.kind === 'expense' ? 'Chi chung' : quickDraft.kind === 'loan' ? 'Cho mượn' : 'Trả nợ'}</b>
+                    {' · '}{name(quickDraft.payerId)}
+                    {quickDraft.kind === 'expense'
+                      ? ` · ${formatVnd(quickDraft.amount)} · chia ${quickDraft.participantIds.length} người`
+                      : ` → ${name(quickDraft.otherId)} · ${formatVnd(quickDraft.amount)}`}
+                    {quickDraft.note ? ` · ${quickDraft.note}` : ''}
+                  </div>
+                  <div className="row">
+                    <button type="button" className="btn sm" onClick={applyQuickDraft}>Điền form</button>
+                    <button type="button" className="btn sm primary" disabled={busy} onClick={() => void saveQuickDirectly()}>
+                      Lưu ngay
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="muted">{quickDraft.reason}</div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="seg" style={{ marginBottom: 12 }}>
         {KINDS.map(([k, l]) => (
           <button type="button" key={k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>
@@ -203,21 +373,23 @@ export default function TxForm({
         ))}
       </div>
 
-      <div className="field">
-        <label htmlFor="amt">Số tiền (VNĐ — hỗ trợ 150k, 1.5tr hoặc 45k + 30k)</label>
-        <input
-          ref={amtRef}
-          id="amt"
-          inputMode="text"
-          autoFocus
-          placeholder="150.000 hoặc 45k + 30k"
-          value={amount}
-          onChange={(e) => setAmount(formatVndInput(e.target.value))}
-        />
-        {total !== null && /[a-zA-Z+-]/.test(amount) && (
-          <div className="pos" style={{ fontSize: 13 }}>= {formatVnd(total)}</div>
-        )}
-      </div>
+      {!(kind === 'expense' && mode === 'itemized') && (
+        <div className="field">
+          <label htmlFor="amt">Số tiền (VNĐ — hỗ trợ 150k, 1.5tr hoặc 45k + 30k)</label>
+          <input
+            ref={amtRef}
+            id="amt"
+            inputMode="text"
+            autoFocus={!prefill}
+            placeholder="150.000 hoặc 45k + 30k"
+            value={amount}
+            onChange={(e) => setAmount(formatVndInput(e.target.value))}
+          />
+          {total !== null && /[a-zA-Z+-]/.test(amount) && (
+            <div className="pos" style={{ fontSize: 13 }}>= {formatVnd(total)}</div>
+          )}
+        </div>
+      )}
 
       {sel(
         'payer',
@@ -353,33 +525,183 @@ export default function TxForm({
             </div>
           </div>
 
-          <div className="field">
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <label>Ai tham gia ({part.length}/{data.members.length})</label>
+          {mode !== 'itemized' && (
+            <div className="field">
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <label>Ai tham gia ({part.length}/{data.members.length})</label>
+                <div className="row">
+                  <button type="button" className="btn sm" onClick={() => setPart(ids)}>Chọn tất cả</button>
+                  <button type="button" className="btn sm" onClick={() => setPart([])}>Bỏ chọn</button>
+                </div>
+              </div>
               <div className="row">
-                <button type="button" className="btn sm" onClick={() => setPart(ids)}>Chọn tất cả</button>
-                <button type="button" className="btn sm" onClick={() => setPart([])}>Bỏ chọn</button>
+                {data.members.map((m) => (
+                  <label key={m.id} className="toggle">
+                    <input
+                      type="checkbox"
+                      checked={part.includes(m.id)}
+                      onChange={(e) => setPart(e.target.checked ? [...part, m.id] : part.filter((x) => x !== m.id))}
+                    />
+                    {m.name}
+                  </label>
+                ))}
               </div>
             </div>
-            <div className="row">
-              {data.members.map((m) => (
-                <label key={m.id} className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={part.includes(m.id)}
-                    onChange={(e) => setPart(e.target.checked ? [...part, m.id] : part.filter((x) => x !== m.id))}
-                  />
-                  {m.name}
-                </label>
-              ))}
-            </div>
-          </div>
+          )}
 
           <div className="seg" style={{ marginBottom: 12 }}>
             <button type="button" className={mode === 'equal' ? 'on' : ''} onClick={() => setMode('equal')}>Chia đều</button>
             <button type="button" className={mode === 'ratio' ? 'on' : ''} onClick={() => setMode('ratio')}>Theo phần</button>
             <button type="button" className={mode === 'custom' ? 'on' : ''} onClick={() => setMode('custom')}>Nhập tiền</button>
+            <button type="button" className={mode === 'itemized' ? 'on' : ''} onClick={() => setMode('itemized')}>Theo món</button>
           </div>
+
+          {mode === 'itemized' && (
+            <div className="card itemized-box" style={{ marginBottom: 12 }}>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                <b>Danh sách món ({items.length})</b>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setItems([...items, { id: uid(), name: '', amountStr: '', memberIds: ids }])}
+                >
+                  <Plus size={14} />Thêm món
+                </button>
+              </div>
+
+              <div className="item-list">
+                {items.map((it, idx) => (
+                  <div key={it.id} className="item-row">
+                    <div className="row" style={{ gap: 6 }}>
+                      <input
+                        aria-label={`Tên món ${idx + 1}`}
+                        placeholder={`Món ${idx + 1} (VD: Lẩu thái)`}
+                        value={it.name}
+                        maxLength={80}
+                        onChange={(e) =>
+                          setItems(items.map((x) => (x.id === it.id ? { ...x, name: e.target.value } : x)))
+                        }
+                        style={{ flex: 1, minWidth: 110 }}
+                      />
+                      <input
+                        aria-label={`Giá món ${idx + 1}`}
+                        inputMode="text"
+                        placeholder="Giá (VD: 150k)"
+                        value={it.amountStr}
+                        onChange={(e) =>
+                          setItems(items.map((x) => (x.id === it.id ? { ...x, amountStr: formatVndInput(e.target.value) } : x)))
+                        }
+                        style={{ width: 120 }}
+                      />
+                      {items.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn sm danger icon-btn"
+                          aria-label="Xóa món"
+                          onClick={() => setItems(items.filter((x) => x.id !== it.id))}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                    <div className="chip-row">
+                      <button
+                        type="button"
+                        className={'chip' + (it.memberIds.length === ids.length ? ' on' : '')}
+                        onClick={() =>
+                          setItems(
+                            items.map((x) =>
+                              x.id === it.id ? { ...x, memberIds: x.memberIds.length === ids.length ? [] : ids } : x
+                            )
+                          )
+                        }
+                      >
+                        Tất cả
+                      </button>
+                      {data.members.map((m) => {
+                        const active = it.memberIds.includes(m.id)
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={'chip' + (active ? ' on' : '')}
+                            onClick={() =>
+                              setItems(
+                                items.map((x) =>
+                                  x.id === it.id
+                                    ? {
+                                        ...x,
+                                        memberIds: active
+                                          ? x.memberIds.filter((id) => id !== m.id)
+                                          : [...x.memberIds, m.id],
+                                      }
+                                    : x
+                                )
+                              )
+                            }
+                          >
+                            {m.name}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid2" style={{ marginTop: 10 }}>
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label htmlFor="extra-fee">VAT / Phí ship (+)</label>
+                  <input
+                    id="extra-fee"
+                    inputMode="text"
+                    placeholder="0 hoặc 25k"
+                    value={extraFeeStr}
+                    onChange={(e) => setExtraFeeStr(formatVndInput(e.target.value))}
+                  />
+                </div>
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label htmlFor="disc-fee">Giảm giá / Voucher (−)</label>
+                  <input
+                    id="disc-fee"
+                    inputMode="text"
+                    placeholder="0 hoặc 30k"
+                    value={discountStr}
+                    onChange={(e) => setDiscountStr(formatVndInput(e.target.value))}
+                  />
+                </div>
+              </div>
+
+              <div className="seg" style={{ marginTop: 10 }}>
+                <button
+                  type="button"
+                  className={extraMode === 'proportional' ? 'on' : ''}
+                  onClick={() => setExtraMode('proportional')}
+                >
+                  Phí/giảm theo tỷ lệ món
+                </button>
+                <button
+                  type="button"
+                  className={extraMode === 'equal' ? 'on' : ''}
+                  onClick={() => setExtraMode('equal')}
+                >
+                  Phí/giảm chia đều
+                </button>
+              </div>
+
+              <div className="itemized-summary">
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <span>Tổng bill ({formatVnd(itemizedRes.subtotal)} món):</span>
+                  <b className={itemizedRes.total > 0 ? 'pos' : 'err'}>{formatVnd(itemizedRes.total)}</b>
+                </div>
+                {itemizedRes.shares.length > 0 && (
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    {itemizedRes.shares.map((s) => `${name(s.memberId)}: ${formatVnd(s.amount)}`).join(' · ')}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {mode === 'ratio' && (
             <div className="field">

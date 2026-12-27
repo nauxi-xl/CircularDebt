@@ -16,7 +16,7 @@ const READONLY_TABS = ['Tổng quan', 'Lịch sử', 'Thống kê'] as const
 type Tab = (typeof ALL_TABS)[number]
 
 export default function GroupPage({ secret, readOnly }: { secret: string; readOnly: boolean }) {
-  const { data, notFound, loading, failed, reload } = useGroup(secret, readOnly)
+  const { data, notFound, loading, failed, offline, cachedAt, reload } = useGroup(secret, readOnly)
   const [tab, setTab] = useState<Tab>('Tổng quan')
   const [editing, setEditing] = useState<Tx | null>(null)
   const [prefill, setPrefill] = useState<TxPrefill | undefined>(undefined)
@@ -38,7 +38,7 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
   if (failed && !data) return <div className="empty"><p>Không tải được dữ liệu.</p><button className="btn" onClick={reload}>Thử lại</button></div>
   if (notFound || !data) return <div className="empty"><p>Không tìm thấy nhóm</p><a href="#/">Về trang chủ</a></div>
 
-  const effectiveReadOnly = readOnly || !!data.readOnly
+  const effectiveReadOnly = readOnly || !!data.readOnly || offline
   const tabs = effectiveReadOnly ? READONLY_TABS : ALL_TABS
   const myMember = data.members.find((m) => m.id === myId) ?? null
   const validMyId = myMember?.id ?? null
@@ -58,6 +58,23 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
     if (effectiveReadOnly) return
     setEditing(t)
     setPrefill(undefined)
+    setTab('Thêm')
+  }
+
+  function startDuplicateTx(t: Tx) {
+    if (effectiveReadOnly) return
+    setEditing(null)
+    setPrefill({
+      kind: t.kind,
+      payerId: t.payerId,
+      otherId: t.kind !== 'expense' ? t.shares[0]?.memberId : undefined,
+      amount: t.amount,
+      categoryId: t.categoryId,
+      note: t.note,
+      isNettingSettlement: t.isNettingSettlement,
+      shares: t.shares,
+      itemized: t.itemized,
+    })
     setTab('Thêm')
   }
 
@@ -122,7 +139,16 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
         </div>
       </div>
 
-      {failed && (
+      {offline && (
+        <div className="callout warn">
+          <div className="callout-body">
+            <b>Đang ngoại tuyến:</b> Chỉ xem dữ liệu đã lưu
+            {cachedAt ? ` lúc ${new Date(cachedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : ''}. Mọi thao tác thêm/sửa sẽ mở lại khi có mạng.
+          </div>
+          <button type="button" className="btn sm" onClick={reload}>Thử lại</button>
+        </div>
+      )}
+      {failed && !offline && (
         <button className="callout warn" style={{ width: '100%', textAlign: 'left', cursor: 'pointer' }} onClick={reload}>
           Không cập nhật được dữ liệu mới nhất. Bấm để thử lại.
         </button>
@@ -175,7 +201,7 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
         />
       )}
       {tab === 'Lịch sử' && (
-        <History {...common} onEdit={startEditTx} />
+        <History {...common} onEdit={startEditTx} onDuplicate={startDuplicateTx} />
       )}
       {tab === 'Thống kê' && <Stats {...common} onEditTx={startEditTx} />}
       {tab === 'Loại & thành viên' && !effectiveReadOnly && <Manage {...common} />}

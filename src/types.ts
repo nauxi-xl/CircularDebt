@@ -1,10 +1,27 @@
 export type TxKind = 'expense' | 'loan' | 'repayment'
 export type DebtMode = 'raw' | 'pairwise' | 'minimal'
 
+export type ExtraSplitMode = 'proportional' | 'equal'
+
 export interface Member {
   id: string
   name: string
   qrImage?: string | null
+  qrPayload?: string | null
+}
+
+export interface BillItem {
+  id: string
+  name: string
+  amount: number
+  memberIds: string[]
+}
+
+export interface TxItemized {
+  items: BillItem[]
+  extraFee: number
+  discount: number
+  extraMode: ExtraSplitMode
 }
 
 export interface Category {
@@ -31,6 +48,7 @@ export interface Tx {
   isNettingSettlement?: boolean
   updatedAt?: string
   updatedByName?: string | null
+  itemized?: TxItemized | null
   shares: Share[]
 }
 

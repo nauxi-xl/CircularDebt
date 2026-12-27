@@ -1,4 +1,5 @@
 import { Check, Copy, Download, Pencil, QrCode, Trash2, Upload } from 'lucide-react'
+import QRCode from 'qrcode'
 import { useRef, useState } from 'react'
 import {
   addCategory,
@@ -15,6 +16,7 @@ import QrCropModal from '../components/QrCropModal'
 import { toCsv, toJson } from '../lib/export'
 import { parseImportJson, type ImportPreview } from '../lib/importJson'
 import { isValidQrDataUrl } from '../lib/qrImage'
+import { buildVietQrPayload, extractVietQrInfo, findBankByBin, VIETNAM_BANKS } from '../lib/vietqr'
 import type { Member } from '../types'
 import type { ScreenProps } from './props'
 
@@ -364,9 +366,16 @@ function MemberRow({
   onRequestDelete: () => void
 }) {
   const [openQr, setOpenQr] = useState(false)
+  const [qrTab, setQrTab] = useState<'upload' | 'bank'>('upload')
   const [cropFile, setCropFile] = useState<File | null>(null)
   const [editName, setEditName] = useState<string | null>(null)
+  const existingVietInfo = extractVietQrInfo(m.qrPayload)
+  const [bankBin, setBankBin] = useState(existingVietInfo?.bankBin ?? VIETNAM_BANKS[0].bin)
+  const [accountNo, setAccountNo] = useState(existingVietInfo?.accountNo ?? '')
+  const [bankBusy, setBankBusy] = useState(false)
   const hasQr = isValidQrDataUrl(m.qrImage)
+  const hasVietQr = !!existingVietInfo
+  const bankInfo = existingVietInfo ? findBankByBin(existingVietInfo.bankBin) : undefined
 
   const okName =
     editName !== null &&
@@ -406,7 +415,13 @@ function MemberRow({
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <div>
           <span>{m.name}</span>
-          {hasQr && <div className="muted">Đã có ảnh QR</div>}
+          {(hasQr || hasVietQr) && (
+            <div className="muted">
+              {hasVietQr
+                ? `VietQR động · ${bankInfo?.shortName ?? existingVietInfo!.bankBin} · ${existingVietInfo!.accountNo}`
+                : 'Đã có ảnh QR'}
+            </div>
+          )}
         </div>
         <span className="row">
           <button type="button" className="btn sm" onClick={() => setEditName(m.name)} aria-label="Đổi tên">
@@ -430,27 +445,81 @@ function MemberRow({
               style={{ display: 'block', maxWidth: 180, width: '100%', margin: '0 auto 10px', borderRadius: 6, background: '#fff' }}
             />
           )}
-          <div className="field">
-            <label htmlFor={`qr-${m.id}`}>{hasQr ? 'Thay ảnh QR ngân hàng (tự động cắt gọn QR)' : 'Tải ảnh QR ngân hàng (tự động cắt gọn QR)'}</label>
-            <input
-              id={`qr-${m.id}`}
-              type="file"
-              accept="image/*"
-              onChange={(e) => {
-                const file = e.target.files?.[0]
-                e.target.value = ''
-                if (file) setCropFile(file)
-              }}
-            />
+
+          <div className="seg" style={{ marginBottom: 10 }}>
+            <button type="button" className={qrTab === 'upload' ? 'on' : ''} onClick={() => setQrTab('upload')}>
+              Tải ảnh QR
+            </button>
+            <button type="button" className={qrTab === 'bank' ? 'on' : ''} onClick={() => setQrTab('bank')}>
+              Nhập Ngân hàng & STK
+            </button>
           </div>
+
+          {qrTab === 'upload' ? (
+            <div className="field">
+              <label htmlFor={`qr-${m.id}`}>{hasQr ? 'Thay ảnh QR ngân hàng (tự nhận diện VietQR & cắt gọn)' : 'Tải ảnh QR ngân hàng (tự nhận diện VietQR & cắt gọn)'}</label>
+              <input
+                id={`qr-${m.id}`}
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ''
+                  if (file) setCropFile(file)
+                }}
+              />
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gap: 8, marginBottom: 10 }}>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor={`bank-${m.id}`}>Ngân hàng</label>
+                <select id={`bank-${m.id}`} value={bankBin} onChange={(e) => setBankBin(e.target.value)}>
+                  {VIETNAM_BANKS.map((b) => (
+                    <option key={b.bin} value={b.bin}>{b.shortName} ({b.bin})</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor={`stk-${m.id}`}>Số tài khoản</label>
+                <input
+                  id={`stk-${m.id}`}
+                  value={accountNo}
+                  maxLength={32}
+                  onChange={(e) => setAccountNo(e.target.value.replace(/[^A-Za-z0-9]/g, ''))}
+                  placeholder="VD: 0123456789"
+                />
+              </div>
+              <button
+                type="button"
+                className="btn sm primary"
+                disabled={bankBusy || accountNo.trim().length < 3}
+                onClick={async () => {
+                  setBankBusy(true)
+                  try {
+                    const payload = buildVietQrPayload({ bankBin, accountNo: accountNo.trim() })
+                    const dataUrl = await QRCode.toDataURL(payload, { width: 320, margin: 2 })
+                    await run(async () => {
+                      await updateMemberQr(secret, m.id, dataUrl, payload, viewSecret)
+                      setOpenQr(false)
+                    }, 'Đã lưu VietQR động.')
+                  } finally {
+                    setBankBusy(false)
+                  }
+                }}
+              >
+                <Check size={14} />{bankBusy ? 'Đang tạo…' : 'Lưu VietQR động'}
+              </button>
+            </div>
+          )}
+
           <div className="row">
-            {hasQr && (
+            {(hasQr || hasVietQr) && (
               <button
                 type="button"
                 className="btn sm danger"
-                onClick={() => run(async () => { await updateMemberQr(secret, m.id, null, viewSecret); setOpenQr(false) }, 'Đã xóa ảnh QR.')}
+                onClick={() => run(async () => { await updateMemberQr(secret, m.id, null, null, viewSecret); setOpenQr(false) }, 'Đã xóa mã QR.')}
               >
-                Xóa ảnh QR
+                Xóa mã QR
               </button>
             )}
             <button type="button" className="btn sm" onClick={() => setOpenQr(false)}>Đóng</button>
@@ -463,12 +532,12 @@ function MemberRow({
           file={cropFile}
           memberName={m.name}
           onCancel={() => setCropFile(null)}
-          onSave={async (dataUrl) => {
+          onSave={async (dataUrl, qrPayload) => {
             await run(async () => {
-              await updateMemberQr(secret, m.id, dataUrl, viewSecret)
+              await updateMemberQr(secret, m.id, dataUrl, qrPayload, viewSecret)
               setCropFile(null)
               setOpenQr(false)
-            }, 'Đã lưu ảnh QR.')
+            }, qrPayload ? 'Đã lưu ảnh QR & nhận diện VietQR động.' : 'Đã lưu ảnh QR.')
           }}
         />
       )}

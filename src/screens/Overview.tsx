@@ -1,16 +1,18 @@
-import { Copy, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
+import { Copy, ImageDown, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { saveTx } from '../api'
 import DebtDetail from '../components/DebtDetail'
 import DebtGraph, { computeFitView, DEFAULT_VIEW, defaultPositions, type GraphView } from '../components/DebtGraph'
 import NettingPanel from '../components/NettingPanel'
 import TxFilterBar from '../components/TxFilterBar'
+import VietQrCard from '../components/VietQrCard'
 import { getInitials, memberColor } from '../lib/avatar'
 import { analyzeDebts, type EdgeRef } from '../lib/debts'
 import { EMPTY_FILTER, filterTxs, type TxFilter } from '../lib/filter'
 import { formatVnd, parseVnd } from '../lib/money'
 import { buildShareSummary } from '../lib/shareSummary'
 import { loadGroupPref, saveGroupPref } from '../lib/storage'
+import { downloadOrSharePng, renderSummaryPng } from '../lib/summaryPng'
 import type { Arrow, DebtMode, Tx } from '../types'
 import type { ScreenProps } from './props'
 
@@ -150,6 +152,30 @@ export default function Overview({
     }
   }
 
+  async function exportSummaryImage() {
+    try {
+      const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+      const filterParts: string[] = []
+      if (filter.month) filterParts.push(`Tháng ${filter.month}`)
+      if (filter.memberId) filterParts.push(name(filter.memberId))
+      const dataUrl = renderSummaryPng({
+        groupName: data.name,
+        mode,
+        filterLabel: filterParts.join(' · ') || undefined,
+        members: data.members,
+        arrows,
+        balances: bal,
+        positions,
+        theme,
+      })
+      const slug = (data.name || 'circulardebt').replace(/\s+/g, '-').toLowerCase()
+      const res = await downloadOrSharePng(dataUrl, `${slug}-tong-ket.png`, `Tổng kết ${data.name}`)
+      onToast(res === 'shared' ? 'Đã mở chia sẻ ảnh tổng kết.' : 'Đã tải ảnh PNG tổng kết.')
+    } catch (e) {
+      onToast((e as Error).message)
+    }
+  }
+
   const shownArrows = arrow
     ? [arrow]
     : selected
@@ -241,9 +267,14 @@ export default function Overview({
                 <RotateCcw size={14} />Sắp lại
               </button>
             </div>
-            <button type="button" className="btn sm" onClick={copySummary}>
-              <Copy size={14} />Chép tổng kết
-            </button>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn sm" onClick={exportSummaryImage}>
+                <ImageDown size={14} />Xuất ảnh
+              </button>
+              <button type="button" className="btn sm" onClick={copySummary}>
+                <Copy size={14} />Chép tổng kết
+              </button>
+            </div>
           </div>
 
           {arrows.length === 0 ? (
@@ -298,6 +329,7 @@ export default function Overview({
           </div>
 
           <DebtDetail
+            groupName={data.name}
             members={data.members}
             categories={data.categories}
             transactions={filteredTxs}
@@ -348,6 +380,20 @@ export default function Overview({
                 <div className="muted">= {formatVnd(parsedSettleAmt)}</div>
               )}
             </div>
+
+            {(() => {
+              const recv = data.members.find((m) => m.id === settling.to)
+              if (!recv) return null
+              return (
+                <VietQrCard
+                  receiver={recv}
+                  groupName={data.name}
+                  fromName={name(settling.from)}
+                  amount={parsedSettleAmt ?? settling.amount}
+                  compact
+                />
+              )
+            })()}
 
             {isOverpay && parsedSettleAmt !== null && (
               <div className="callout warn">

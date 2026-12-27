@@ -460,3 +460,25 @@ svg.graph {
     font-size: 13px;
   }
 }
+
+/* Quick 1-line entry & Itemized bill split */
+.quick-bar { margin-bottom: 14px; display: grid; gap: 8px; }
+.quick-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--green); }
+.quick-preview { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 4px; border-top: 1px dashed var(--line); }
+
+.itemized-box { padding: 12px; }
+.item-list { display: grid; gap: 10px; }
+.item-row { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); }
+.chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  min-height: 28px;
+}
+.chip.on { background: var(--green-bg); color: var(--green); border-color: var(--green); font-weight: 600; }
+.itemized-summary { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; }

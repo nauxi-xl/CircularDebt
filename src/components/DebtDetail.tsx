@@ -1,10 +1,11 @@
-import { Download, Eye, EyeOff, Maximize2, Pencil, X } from 'lucide-react'
+import { Pencil, X } from 'lucide-react'
 import { useState } from 'react'
 import { formatVnd } from '../lib/money'
-import { isValidQrDataUrl } from '../lib/qrImage'
 import type { Arrow, Category, Member, Tx } from '../types'
+import VietQrCard from './VietQrCard'
 
 interface Props {
+  groupName: string
   members: Member[]
   categories: Category[]
   transactions: Tx[]
@@ -26,6 +27,7 @@ const KIND_LABELS = {
 } as const
 
 export default function DebtDetail({
+  groupName,
   members,
   categories,
   transactions,
@@ -39,8 +41,6 @@ export default function DebtDetail({
   onSettle,
   onEditTx,
 }: Props) {
-  const [showQr, setShowQr] = useState(true)
-  const [lightbox, setLightbox] = useState(false)
   const [inspectTx, setInspectTx] = useState<Tx | null>(null)
 
   const member = (id: string) => members.find((m) => m.id === id)
@@ -49,7 +49,6 @@ export default function DebtDetail({
   const txById = (id: string) => transactions.find((t) => t.id === id) ?? null
 
   const receiver = selectedArrow ? member(selectedArrow.to) : undefined
-  const qrUrl = selectedArrow && receiver && isValidQrDataUrl(receiver.qrImage) ? receiver.qrImage : null
 
   const personTotalPay = selectedMemberId
     ? arrows.filter((a) => a.from === selectedMemberId).reduce((s, a) => s + a.amount, 0)
@@ -61,14 +60,6 @@ export default function DebtDetail({
   const allPersonRows = selectedArrow
     ? []
     : arrows.flatMap((a) => a.entries).sort((x, y) => y.date.localeCompare(x.date) || y.createdAt.localeCompare(x.createdAt))
-
-  function downloadQr() {
-    if (!qrUrl || !receiver) return
-    const a = document.createElement('a')
-    a.href = qrUrl
-    a.download = `qr-${receiver.name.replace(/\s+/g, '-').toLowerCase()}.webp`
-    a.click()
-  }
 
   return (
     <div>
@@ -83,35 +74,12 @@ export default function DebtDetail({
 
       {/* QR box for selected arrow */}
       {selectedArrow && receiver && (
-        <div className="qr-box">
-          {qrUrl ? (
-            <>
-              <div className="row" style={{ justifyContent: 'space-between' }}>
-                <b>Ảnh QR của {receiver.name}</b>
-                <div className="row">
-                  <button type="button" className="btn sm" onClick={() => setLightbox(true)} title="Phóng to QR">
-                    <Maximize2 size={14} />Phóng to
-                  </button>
-                  <button type="button" className="btn sm" onClick={() => setShowQr(!showQr)}>
-                    {showQr ? <><EyeOff size={14} />Ẩn</> : <><Eye size={14} />Hiện</>}
-                  </button>
-                </div>
-              </div>
-              {showQr && (
-                <img
-                  src={qrUrl}
-                  alt={`QR ${receiver.name}`}
-                  onClick={() => setLightbox(true)}
-                  title="Bấm để phóng to"
-                />
-              )}
-            </>
-          ) : (
-            <div className="muted">
-              Chưa có ảnh QR của {receiver.name}. Tải ảnh lên ở tab “Loại & thành viên”.
-            </div>
-          )}
-        </div>
+        <VietQrCard
+          receiver={receiver}
+          groupName={groupName}
+          fromName={name(selectedArrow.from)}
+          amount={selectedArrow.amount}
+        />
       )}
 
       {/* Selected Arrow Exact Accounting Breakdown */}
@@ -307,28 +275,6 @@ export default function DebtDetail({
         <p className="muted">{empty ? 'Không có khoản nợ nào.' : 'Bấm vào một người hoặc mũi tên trên đồ thị để xem chi tiết.'}</p>
       )}
 
-      {/* Fullscreen QR Lightbox */}
-      {lightbox && qrUrl && receiver && selectedArrow && (
-        <div className="overlay" role="dialog" aria-modal="true" onClick={() => setLightbox(false)}>
-          <div className="dialog qr-lightbox" onClick={(e) => e.stopPropagation()}>
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <h2 style={{ margin: 0 }}>Chuyển cho {receiver.name}</h2>
-              <button type="button" className="btn sm icon-btn" onClick={() => setLightbox(false)} aria-label="Đóng">
-                <X size={16} />
-              </button>
-            </div>
-            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 8 }}>{formatVnd(selectedArrow.amount)}</div>
-            <img src={qrUrl} alt={`QR ${receiver.name}`} />
-            <div className="row" style={{ justifyContent: 'center' }}>
-              <button type="button" className="btn" onClick={downloadQr}>
-                <Download size={16} />Tải ảnh QR về máy
-              </button>
-              <button type="button" className="btn primary" onClick={() => setLightbox(false)}>Đóng</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Transaction Quick-Inspect Modal */}
       {inspectTx && (
         <div className="overlay" role="dialog" aria-modal="true" onClick={() => setInspectTx(null)}>
@@ -350,6 +296,31 @@ export default function DebtDetail({
             {inspectTx.note && (
               <div className="card" style={{ marginBottom: 10, fontSize: 13 }}>
                 <b>Ghi chú:</b> {inspectTx.note}
+              </div>
+            )}
+            {inspectTx.itemized && inspectTx.itemized.items.length > 0 && (
+              <div className="card" style={{ marginBottom: 10, fontSize: 13 }}>
+                <div className="muted" style={{ marginBottom: 4 }}>
+                  Chi tiết theo món ({inspectTx.itemized.extraMode === 'equal' ? 'phí/giảm chia đều' : 'phí/giảm theo tỷ lệ'}):
+                </div>
+                {inspectTx.itemized.items.map((it) => (
+                  <div key={it.id} className="row" style={{ justifyContent: 'space-between', padding: '2px 0' }}>
+                    <span>{it.name || 'Món'} ({it.memberIds.map(name).join(', ')})</span>
+                    <b>{formatVnd(it.amount)}</b>
+                  </div>
+                ))}
+                {inspectTx.itemized.extraFee > 0 && (
+                  <div className="row" style={{ justifyContent: 'space-between', padding: '2px 0' }}>
+                    <span className="muted">VAT / Phí ship (+)</span>
+                    <span>+{formatVnd(inspectTx.itemized.extraFee)}</span>
+                  </div>
+                )}
+                {inspectTx.itemized.discount > 0 && (
+                  <div className="row" style={{ justifyContent: 'space-between', padding: '2px 0' }}>
+                    <span className="muted">Giảm giá / Voucher (−)</span>
+                    <span>−{formatVnd(inspectTx.itemized.discount)}</span>
+                  </div>
+                )}
               </div>
             )}
             <div style={{ marginBottom: 12 }}>

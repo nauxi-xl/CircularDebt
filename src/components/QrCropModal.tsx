@@ -1,17 +1,19 @@
 import { Check, Crop, Image as ImageIcon, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { detectQrCropBox, loadImageFromFile, renderCroppedQr, type CropRect } from '../lib/qrImage'
+import { detectQrCropBox, loadImageFromFile, renderCroppedQr, scanQrFromImage, type CropRect } from '../lib/qrImage'
+import { extractVietQrInfo, findBankByBin } from '../lib/vietqr'
 
 interface Props {
   file: File
   memberName: string
   onCancel: () => void
-  onSave: (dataUrl: string) => Promise<void>
+  onSave: (dataUrl: string, qrPayload: string | null) => Promise<void>
 }
 
 export default function QrCropModal({ file, memberName, onCancel, onSave }: Props) {
   const [img, setImg] = useState<HTMLImageElement | null>(null)
   const [autoDetected, setAutoDetected] = useState(false)
+  const [detectedPayload, setDetectedPayload] = useState<string | null>(null)
   const [useCrop, setUseCrop] = useState(true)
   const [rect, setRect] = useState<CropRect>({ x: 0.15, y: 0.25, w: 0.7, h: 0.7, size: 0.7 })
   const [busy, setBusy] = useState(false)
@@ -25,13 +27,15 @@ export default function QrCropModal({ file, memberName, onCancel, onSave }: Prop
       .then((loaded) => {
         if (!alive) return
         setImg(loaded)
-        const detected = detectQrCropBox(loaded)
-        if (detected) {
+        const scanned = scanQrFromImage(loaded)
+        if (scanned) {
           setAutoDetected(true)
-          setRect(detected)
+          setRect(scanned.rect)
+          setDetectedPayload(extractVietQrInfo(scanned.payload) ? scanned.payload : null)
           setUseCrop(true)
         } else {
           setAutoDetected(false)
+          setDetectedPayload(null)
           const iw = loaded.naturalWidth || loaded.width
           const ih = loaded.naturalHeight || loaded.height
           const side = Math.min(iw, ih) * 0.7
@@ -77,7 +81,7 @@ export default function QrCropModal({ file, memberName, onCancel, onSave }: Prop
     setBusy(true); setErr('')
     try {
       const dataUrl = renderCroppedQr(img, useCrop ? rect : null)
-      await onSave(dataUrl)
+      await onSave(dataUrl, detectedPayload)
     } catch (e) {
       setErr((e as Error).message)
       setBusy(false)
@@ -100,6 +104,16 @@ export default function QrCropModal({ file, memberName, onCancel, onSave }: Prop
               {autoDetected
                 ? 'Đã tự động nhận diện và cắt gọn mã QR kèm viền trắng an toàn.'
                 : 'Chưa tự nhận diện được mã QR. Bạn có thể kéo khung xanh chọn vùng QR hoặc giữ ảnh gốc.'}
+              {detectedPayload && (() => {
+                const info = extractVietQrInfo(detectedPayload)
+                if (!info) return null
+                const bank = findBankByBin(info.bankBin)
+                return (
+                  <div style={{ marginTop: 4 }}>
+                    <b>VietQR động:</b> {bank ? bank.shortName : `BIN ${info.bankBin}`} · {info.accountNo} (sẽ tự điền số tiền khi trả nợ)
+                  </div>
+                )
+              })()}
             </div>
           </div>
         )}

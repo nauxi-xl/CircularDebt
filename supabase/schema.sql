@@ -21,9 +21,11 @@ create table if not exists public.members (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.groups(id) on delete cascade,
   name text not null check (length(trim(name)) > 0),
-  qr_image text
+  qr_image text,
+  qr_payload text
 );
 alter table public.members add column if not exists qr_image text;
+alter table public.members add column if not exists qr_payload text;
 
 create table if not exists public.categories (
   id uuid primary key default gen_random_uuid(),
@@ -45,12 +47,14 @@ create table if not exists public.transactions (
   deleted_at timestamptz,
   is_netting_settlement boolean not null default false,
   updated_at timestamptz not null default now(),
-  updated_by_name text
+  updated_by_name text,
+  itemized jsonb
 );
 alter table public.transactions add column if not exists deleted_at timestamptz;
 alter table public.transactions add column if not exists is_netting_settlement boolean not null default false;
 alter table public.transactions add column if not exists updated_at timestamptz not null default now();
 alter table public.transactions add column if not exists updated_by_name text;
+alter table public.transactions add column if not exists itemized jsonb;
 
 create table if not exists public.shares (
   transaction_id uuid not null references public.transactions(id) on delete cascade,
@@ -90,19 +94,21 @@ begin
     'viewSecret', g.view_secret,
     'readOnly', p_read_only,
     'members', coalesce((select jsonb_agg(jsonb_build_object(
-        'id', id, 'name', name, 'qrImage', qr_image
+        'id', id, 'name', name, 'qrImage', qr_image, 'qrPayload', qr_payload
       ) order by name) from public.members where group_id = g.id), '[]'),
     'categories', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'parentId', parent_id) order by name) from public.categories where group_id = g.id), '[]'),
     'transactions', coalesce((select jsonb_agg(jsonb_build_object(
         'id', t.id, 'kind', t.kind, 'payerId', t.payer_id, 'amount', t.amount, 'categoryId', t.category_id,
         'note', t.note, 'date', t.date, 'createdAt', t.created_at,
         'isNettingSettlement', t.is_netting_settlement, 'updatedAt', t.updated_at, 'updatedByName', t.updated_by_name,
+        'itemized', t.itemized,
         'shares', coalesce((select jsonb_agg(jsonb_build_object('memberId', s.member_id, 'amount', s.amount)) from public.shares s where s.transaction_id = t.id), '[]')
       ) order by t.date desc, t.created_at desc) from public.transactions t where t.group_id = g.id and t.deleted_at is null), '[]'),
     'deletedTransactions', case when p_read_only then '[]'::jsonb else coalesce((select jsonb_agg(jsonb_build_object(
         'id', t.id, 'kind', t.kind, 'payerId', t.payer_id, 'amount', t.amount, 'categoryId', t.category_id,
         'note', t.note, 'date', t.date, 'createdAt', t.created_at, 'deletedAt', t.deleted_at,
         'isNettingSettlement', t.is_netting_settlement, 'updatedAt', t.updated_at, 'updatedByName', t.updated_by_name,
+        'itemized', t.itemized,
         'shares', coalesce((select jsonb_agg(jsonb_build_object('memberId', s.member_id, 'amount', s.amount)) from public.shares s where s.transaction_id = t.id), '[]')
       ) order by t.deleted_at desc) from public.transactions t where t.group_id = g.id and t.deleted_at is not null and t.deleted_at > now() - interval '30 days'), '[]') end
   );
@@ -181,15 +187,21 @@ begin
 end $$;
 
 drop function if exists public.update_member_bank(text, uuid, text, text, text);
-create or replace function public.update_member_qr(p_secret text, p_id uuid, p_qr_image text) returns void
+drop function if exists public.update_member_qr(text, uuid, text);
+create or replace function public.update_member_qr(p_secret text, p_id uuid, p_qr_image text, p_qr_payload text default null) returns void
 language plpgsql security definer set search_path = '' as $$
-declare q text := nullif(trim(coalesce(p_qr_image, '')), '');
+declare
+  q text := nullif(trim(coalesce(p_qr_image, '')), '');
+  pl text := nullif(trim(coalesce(p_qr_payload, '')), '');
 begin
   if q is not null and (length(q) > 350000 or q !~ '^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$') then
     raise exception 'Ảnh QR không hợp lệ hoặc quá lớn';
   end if;
+  if pl is not null and length(pl) > 512 then
+    raise exception 'Chuỗi VietQR không hợp lệ hoặc quá dài';
+  end if;
   update public.members
-  set qr_image = q
+  set qr_image = q, qr_payload = pl
   where id = p_id and group_id = app_private.gid(p_secret);
 end $$;
 
@@ -271,6 +283,7 @@ declare
   dt date := (p_tx->>'date')::date;
   is_net boolean := coalesce((p_tx->>'isNettingSettlement')::boolean, false);
   upd_by text := nullif(left(trim(coalesce(p_tx->>'updatedByName', '')), 60), '');
+  itm jsonb := case when k = 'expense' and p_tx ? 'itemized' and jsonb_typeof(p_tx->'itemized') = 'object' then p_tx->'itemized' else null end;
   total bigint;
   n int;
   tx_cnt int;
@@ -279,6 +292,9 @@ begin
     raise exception 'Số tiền phải từ 1 đến 100.000.000.000 VNĐ';
   end if;
   if length(nt) > 500 then raise exception 'Ghi chú tối đa 500 ký tự'; end if;
+  if itm is not null and length(itm::text) > 50000 then
+    raise exception 'Dữ liệu chia theo món quá lớn';
+  end if;
   if dt is null or dt < '2000-01-01'::date or dt > '2100-12-31'::date then
     raise exception 'Ngày giao dịch không hợp lệ';
   end if;
@@ -303,12 +319,12 @@ begin
   if tid is null then
     select count(*) into tx_cnt from public.transactions where group_id = g;
     if tx_cnt >= 5000 then raise exception 'Nhóm đã đạt giới hạn 5.000 giao dịch'; end if;
-    insert into public.transactions(group_id, kind, payer_id, amount, category_id, note, date, is_netting_settlement, updated_at, updated_by_name)
-    values (g, k, payer, amt, cat, nt, dt, is_net, now(), upd_by) returning id into tid;
+    insert into public.transactions(group_id, kind, payer_id, amount, category_id, note, date, is_netting_settlement, updated_at, updated_by_name, itemized)
+    values (g, k, payer, amt, cat, nt, dt, is_net, now(), upd_by, itm) returning id into tid;
   else
     update public.transactions
     set kind = k, payer_id = payer, amount = amt, category_id = cat,
-        note = nt, date = dt, is_netting_settlement = is_net, updated_at = now(), updated_by_name = upd_by
+        note = nt, date = dt, is_netting_settlement = is_net, updated_at = now(), updated_by_name = upd_by, itemized = itm
     where id = tid and group_id = g and deleted_at is null;
     if not found then raise exception 'Không tìm thấy giao dịch'; end if;
     delete from public.shares where transaction_id = tid;
@@ -353,6 +369,7 @@ declare
   new_id uuid;
   nm text;
   qr text;
+  qr_pl text;
   p_old text;
   p_new uuid;
   tid uuid;
@@ -364,6 +381,11 @@ declare
   dt date;
   is_net boolean;
   upd_by text;
+  itm jsonb;
+  itm_items jsonb;
+  it_rec jsonb;
+  mapped_ids jsonb;
+  mid_txt text;
   total bigint;
   n int;
   m_added int := 0;
@@ -397,15 +419,19 @@ begin
     old_id := coalesce(m_rec->>'id', '');
     nm := trim(coalesce(m_rec->>'name', ''));
     qr := nullif(trim(coalesce(m_rec->>'qrImage', '')), '');
+    qr_pl := nullif(trim(coalesce(m_rec->>'qrPayload', '')), '');
     if length(nm) < 1 or length(nm) > 60 then raise exception 'Tên thành viên không hợp lệ trong JSON'; end if;
     if qr is not null and (length(qr) > 350000 or qr !~ '^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$') then
       qr := null;
+    end if;
+    if qr_pl is not null and length(qr_pl) > 512 then
+      qr_pl := null;
     end if;
     select id into new_id from public.members where group_id = g and lower(trim(name)) = lower(nm);
     if new_id is null then
       select count(*) into cur_m from public.members where group_id = g;
       if cur_m >= 60 then raise exception 'Vượt quá giới hạn 60 thành viên mỗi nhóm'; end if;
-      insert into public.members(group_id, name, qr_image) values (g, nm, qr) returning id into new_id;
+      insert into public.members(group_id, name, qr_image, qr_payload) values (g, nm, qr, qr_pl) returning id into new_id;
       m_added := m_added + 1;
     end if;
     if old_id <> '' then m_map := jsonb_set(m_map, array[old_id], to_jsonb(new_id::text)); end if;
@@ -456,6 +482,34 @@ begin
     dt := (t_rec->>'date')::date;
     is_net := case when k = 'repayment' then coalesce((t_rec->>'isNettingSettlement')::boolean, false) else false end;
     upd_by := nullif(left(trim(coalesce(t_rec->>'updatedByName', '')), 60), '');
+    itm := null;
+    if k = 'expense' and t_rec ? 'itemized' and jsonb_typeof(t_rec->'itemized') = 'object' and jsonb_typeof(t_rec->'itemized'->'items') = 'array' then
+      itm_items := '[]'::jsonb;
+      for it_rec in select * from jsonb_array_elements(t_rec->'itemized'->'items') loop
+        mapped_ids := '[]'::jsonb;
+        if jsonb_typeof(it_rec->'memberIds') = 'array' then
+          for mid_txt in select value from jsonb_array_elements_text(it_rec->'memberIds') loop
+            new_id := nullif(m_map->>mid_txt, '')::uuid;
+            if new_id is not null then
+              mapped_ids := mapped_ids || to_jsonb(new_id::text);
+            end if;
+          end loop;
+        end if;
+        itm_items := itm_items || jsonb_build_object(
+          'id', coalesce(it_rec->>'id', gen_random_uuid()::text),
+          'name', coalesce(it_rec->>'name', ''),
+          'amount', coalesce((it_rec->>'amount')::bigint, 0),
+          'memberIds', mapped_ids
+        );
+      end loop;
+      itm := jsonb_build_object(
+        'items', itm_items,
+        'extraFee', coalesce((t_rec->'itemized'->>'extraFee')::bigint, 0),
+        'discount', coalesce((t_rec->'itemized'->>'discount')::bigint, 0),
+        'extraMode', case when t_rec->'itemized'->>'extraMode' = 'equal' then 'equal' else 'proportional' end
+      );
+      if length(itm::text) > 50000 then itm := null; end if;
+    end if;
 
     if k not in ('expense','loan','repayment') then raise exception 'Loại giao dịch không hợp lệ trong JSON'; end if;
     if amt is null or amt <= 0 or amt > 100000000000 then raise exception 'Số tiền không hợp lệ trong JSON'; end if;
@@ -463,8 +517,8 @@ begin
     if dt is null or dt < '2000-01-01'::date or dt > '2100-12-31'::date then raise exception 'Ngày không hợp lệ trong JSON'; end if;
     if payer is null then raise exception 'Người trả không khớp danh sách thành viên'; end if;
 
-    insert into public.transactions(group_id, kind, payer_id, amount, category_id, note, date, is_netting_settlement, updated_at, updated_by_name)
-    values (g, k, payer, amt, cat, nt, dt, is_net, now(), upd_by) returning id into tid;
+    insert into public.transactions(group_id, kind, payer_id, amount, category_id, note, date, is_netting_settlement, updated_at, updated_by_name, itemized)
+    values (g, k, payer, amt, cat, nt, dt, is_net, now(), upd_by, itm) returning id into tid;
 
     total := 0; n := 0;
     for s_rec in select * from jsonb_array_elements(t_rec->'shares') loop
@@ -493,7 +547,7 @@ grant execute on function
   public.rename_group(text, text),
   public.add_member(text, text),
   public.rename_member(text, uuid, text),
-  public.update_member_qr(text, uuid, text),
+  public.update_member_qr(text, uuid, text, text),
   public.delete_member(text, uuid),
   public.add_category(text, text, uuid),
   public.rename_category(text, uuid, text, uuid),

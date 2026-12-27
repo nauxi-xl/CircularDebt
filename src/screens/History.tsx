@@ -1,4 +1,4 @@
-import { Pencil, RotateCcw, Trash2 } from 'lucide-react'
+import { Copy, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { deleteTx, purgeTx, restoreTx } from '../api'
 import TxFilterBar from '../components/TxFilterBar'
@@ -16,7 +16,8 @@ export default function History({
   readOnly,
   onToast,
   onEdit,
-}: ScreenProps & { onEdit: (t: Tx) => void }) {
+  onDuplicate,
+}: ScreenProps & { onEdit: (t: Tx) => void; onDuplicate: (t: Tx) => void }) {
   const [del, setDel] = useState<Tx | null>(null)
   const [purge, setPurge] = useState<Tx | null>(null)
   const [undoTx, setUndoTx] = useState<Tx | null>(null)
@@ -88,6 +89,9 @@ export default function History({
                     {KIND[t.kind]}
                   </span>
                   {t.isNettingSettlement && <span className="badge blue">Trả theo bù trừ</span>}
+                  {t.itemized && t.itemized.items.length > 0 && (
+                    <span className="badge amber">Theo món ({t.itemized.items.length})</span>
+                  )}
                   {catName(t.categoryId) && <span className="badge">{catName(t.categoryId)}</span>}
                 </div>
                 <div>
@@ -105,6 +109,9 @@ export default function History({
               </div>
               {!readOnly && (
                 <div className="row">
+                  <button className="btn sm" onClick={() => onDuplicate(t)} aria-label="Nhân bản">
+                    <Copy size={14} />Nhân bản
+                  </button>
                   <button className="btn sm" onClick={() => onEdit(t)} aria-label="Sửa"><Pencil size={14} />Sửa</button>
                   <button className="btn sm danger" onClick={() => setDel(t)} aria-label="Xóa"><Trash2 size={14} /></button>
                 </div>

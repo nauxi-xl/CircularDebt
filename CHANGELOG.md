@@ -1,6 +1,10 @@
 # Tóm tắt cập nhật CircularDebt
 
 ## Tính năng mới
+- **VietQR động thuần client (`vietqr.ts`, `VietQrCard`):** tự giải mã EMVCo từ ảnh QR thành viên đã tải hoặc nhập tay Ngân hàng & STK, tự điền đúng số tiền & nội dung chuyển khoản (cập nhật live khi gõ số tiền trả 1 phần), kèm nút gạt `VietQR động / Ảnh QR gốc`.
+- **Chia bill theo món (`itemized.ts`, `TxForm`):** nhập từng món + chọn chip người ăn, thêm `VAT / Phí ship (+)` và `Giảm giá / Voucher (−)`, hỗ trợ gạt `Phí/giảm theo tỷ lệ món | Chia đều`, lưu cột `itemized` (JSONB) để xem & sửa lại nguyên vẹn.
+- **Nhập nhanh 1 dòng (`quickParse.ts`) & Nhân bản (`History`):** gõ câu tự nhiên (`"An trả lẩu 450k cho An Bình Chi"`, `"lẩu 300k trừ Minh"`) để điền nhanh hoặc lưu ngay; thêm nút `Nhân bản` ở Lịch sử tạo giao dịch mới với ngày hôm nay.
+- **PWA & Xuất ảnh tổng kết PNG (`summaryPng.ts`, `sw.js`):** cài đặt ra màn hình chính, cache xem ngoại tuyến (hiện banner và khóa ghi khi mất mạng), và nút `Xuất ảnh` tạo thẻ PNG tổng kết + đồ thị nợ theo đúng theme sáng/tối.
 - **3 chế độ xem nợ:** `Từng khoản gốc` | `Bù trừ từng cặp` (giữ nợ vòng) | `Tối giản toàn nhóm` (bắc cầu ít lượt chuyển nhất).
 - **Giải thích bù trừ 3 tầng (`NettingPanel`):** đối chiếu `Nợ gốc → Bù trừ 2 chiều → Tối giản`, tách rõ từng vòng nợ và bước bắc cầu; bấm/rê chuột để highlight đúng cạnh trên đồ thị SVG.
 - **Bảng Chi tiết khớp 100% (`DebtDetail`):** tách `+ Nợ trực tiếp`, `− Đã trả / Nợ ngược chiều`, `± Điều chỉnh bù trừ`, dòng tổng kết khớp mũi tên, xem nhanh & nhảy sang sửa giao dịch gốc.
