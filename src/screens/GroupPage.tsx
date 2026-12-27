@@ -1,53 +1,224 @@
-import { useState } from 'react'
-import { useGroup } from '../useGroup'
-import type { Arrow, Tx } from '../types'
-import Overview from './Overview'
-import TxForm, { type TxPrefill } from './TxForm'
-import History from './History'
-import Stats from './Stats'
-import Manage from './Manage'
+import { BarChart3, Copy, History as HistoryIcon, Layers, PieChart, Plus, QrCode, Users } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import GroupQrModal from '../components/GroupQrModal'
+import { loadMyMemberId, saveMyMemberId } from '../lib/storage'
 import ThemeToggle from '../ThemeToggle'
+import type { Arrow, Tx } from '../types'
+import { useGroup } from '../useGroup'
+import History from './History'
+import Manage from './Manage'
+import Overview from './Overview'
+import Stats from './Stats'
+import TxForm, { type TxPrefill } from './TxForm'
 
-const TABS = ['Tổng quan', 'Thêm', 'Lịch sử', 'Thống kê', 'Loại & thành viên'] as const
-type Tab = (typeof TABS)[number]
+const ALL_TABS = ['Tổng quan', 'Thêm', 'Lịch sử', 'Thống kê', 'Loại & thành viên'] as const
+const READONLY_TABS = ['Tổng quan', 'Lịch sử', 'Thống kê'] as const
+type Tab = (typeof ALL_TABS)[number]
 
-export default function GroupPage({ secret }: { secret: string }) {
-  const { data, notFound, loading, failed, reload } = useGroup(secret)
+export default function GroupPage({ secret, readOnly }: { secret: string; readOnly: boolean }) {
+  const { data, notFound, loading, failed, reload } = useGroup(secret, readOnly)
   const [tab, setTab] = useState<Tab>('Tổng quan')
   const [editing, setEditing] = useState<Tx | null>(null)
   const [prefill, setPrefill] = useState<TxPrefill | undefined>(undefined)
-  const [copied, setCopied] = useState(false)
-  const isNew = (() => { try { return sessionStorage.getItem('cd:new:' + secret) } catch { return null } })()
+  const [showQrModal, setShowQrModal] = useState(false)
+  const [toast, setToast] = useState('')
+  const [myId, setMyId] = useState<string | null>(() => loadMyMemberId(secret))
+
+  const isNew = (() => {
+    try { return !readOnly ? sessionStorage.getItem('cd:new:' + secret) : null } catch { return null }
+  })()
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(''), 2600)
+    return () => clearTimeout(t)
+  }, [toast])
 
   if (loading && !data) return <p className="empty">Đang tải…</p>
   if (failed && !data) return <div className="empty"><p>Không tải được dữ liệu.</p><button className="btn" onClick={reload}>Thử lại</button></div>
   if (notFound || !data) return <div className="empty"><p>Không tìm thấy nhóm</p><a href="#/">Về trang chủ</a></div>
 
-  const common = { secret, data, reload }
+  const effectiveReadOnly = readOnly || !!data.readOnly
+  const tabs = effectiveReadOnly ? READONLY_TABS : ALL_TABS
+  const myMember = data.members.find((m) => m.id === myId) ?? null
+  const validMyId = myMember?.id ?? null
+
+  const showToast = (msg: string) => setToast(msg)
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      showToast(label)
+    } catch {
+      alert('Không chép được. Hãy chép thủ công từ thanh địa chỉ.')
+    }
+  }
+
+  function startEditTx(t: Tx) {
+    if (effectiveReadOnly) return
+    setEditing(t)
+    setPrefill(undefined)
+    setTab('Thêm')
+  }
+
+  const common = {
+    secret,
+    data,
+    reload,
+    readOnly: effectiveReadOnly,
+    myMemberId: validMyId,
+    myMemberName: myMember?.name ?? null,
+    onToast: showToast,
+  }
+
+  const tabIcon = (t: Tab) => {
+    if (t === 'Tổng quan') return <PieChart size={16} strokeWidth={1.75} />
+    if (t === 'Thêm') return <Plus size={16} strokeWidth={1.75} />
+    if (t === 'Lịch sử') return <HistoryIcon size={16} strokeWidth={1.75} />
+    if (t === 'Thống kê') return <BarChart3 size={16} strokeWidth={1.75} />
+    return <Users size={16} strokeWidth={1.75} />
+  }
+
   return (
     <>
       <div className="top">
-        <div><h1>{data.name}</h1><div className="muted">{data.members.length} thành viên</div></div>
-        <div className="row">
-          <ThemeToggle />
-          <button className="btn" onClick={async () => { try { await navigator.clipboard.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { alert('Không chép được. Hãy chép link từ thanh địa chỉ.') } }}>
-            {copied ? 'Đã chép' : 'Chép link'}
+        <div>
+          <div className="top-title">
+            <h1>{data.name}</h1>
+            {effectiveReadOnly && <span className="badge amber">Chỉ xem</span>}
+          </div>
+          <div className="muted">{data.members.length} thành viên</div>
+        </div>
+
+        <div className="top-actions">
+          {data.members.length > 0 && (
+            <select
+              aria-label="Tôi là ai"
+              className="me-select"
+              value={validMyId ?? ''}
+              onChange={(e) => {
+                const next = e.target.value || null
+                setMyId(next)
+                saveMyMemberId(secret, next)
+              }}
+            >
+              <option value="">Tôi là ai?</option>
+              {data.members.map((m) => <option key={m.id} value={m.id}>Tôi là {m.name}</option>)}
+            </select>
+          )}
+          <button type="button" className="btn sm" onClick={() => setShowQrModal(true)}>
+            <QrCode size={15} />QR nhóm
           </button>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => copyText(location.href, 'Đã chép link nhóm')}
+          >
+            <Copy size={15} />Chép link
+          </button>
+          <ThemeToggle />
         </div>
       </div>
-      {failed && <button className="note" style={{ width: '100%', border: 0, textAlign: 'left' }} onClick={reload}>Không cập nhật được dữ liệu. Bấm để thử lại.</button>}
-      {isNew && <div className="note">Lưu link này lại. Ai có link đều xem và sửa được nhóm.</div>}
+
+      {failed && (
+        <button className="callout warn" style={{ width: '100%', textAlign: 'left', cursor: 'pointer' }} onClick={reload}>
+          Không cập nhật được dữ liệu mới nhất. Bấm để thử lại.
+        </button>
+      )}
+      {isNew && (
+        <div className="callout info">
+          <div className="callout-body">
+            Lưu link này lại. Ai có link chỉnh sửa đều xem và sửa được nhóm; bạn có thể lấy link chỉ xem trong nút <b>QR nhóm</b>.
+          </div>
+        </div>
+      )}
+
+      {/* Desktop horizontal tabs */}
       <div className="tabs" role="tablist">
-        {TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={'tab' + (tab === t ? ' on' : '')} onClick={() => { setTab(t); setEditing(null); setPrefill(undefined) }}>{t}</button>)}
+        {tabs.map((t) => (
+          <button
+            key={t}
+            role="tab"
+            aria-selected={tab === t}
+            className={'tab' + (tab === t ? ' on' : '')}
+            onClick={() => { setTab(t); setEditing(null); setPrefill(undefined) }}
+          >
+            {tabIcon(t)}{t}
+          </button>
+        ))}
       </div>
-      {tab === 'Tổng quan' && <Overview {...common} onStartPartialRepay={(a: Arrow) => { setPrefill({ kind: 'repayment', payerId: a.from, otherId: a.to, amount: a.amount, note: 'Trả nợ' }); setTab('Thêm') }} />}
-      {tab === 'Thêm' && <TxForm {...common} prefill={prefill} onDone={() => { setPrefill(undefined); setTab('Lịch sử') }} />}
-      {tab === 'Lịch sử' && (editing
-        ? <TxForm {...common} tx={editing} onDone={() => setEditing(null)} />
-        : <History {...common} onEdit={(t) => setEditing(t)} />)}
-      {tab === 'Thống kê' && <Stats {...common} />}
-      {tab === 'Loại & thành viên' && <Manage {...common} />}
-      {tab !== 'Thêm' && <button className="btn primary fab" onClick={() => { setPrefill(undefined); setTab('Thêm') }}>+ Thêm</button>}
+
+      {/* Active Screen */}
+      {tab === 'Tổng quan' && (
+        <Overview
+          {...common}
+          onEditTx={startEditTx}
+          onStartPartialRepay={(a: Arrow) => {
+            setPrefill({ kind: 'repayment', payerId: a.from, otherId: a.to, amount: a.amount, note: 'Trả nợ', isNettingSettlement: a.isIndirect })
+            setEditing(null)
+            setTab('Thêm')
+          }}
+        />
+      )}
+      {tab === 'Thêm' && !effectiveReadOnly && (
+        <TxForm
+          {...common}
+          tx={editing ?? undefined}
+          prefill={prefill}
+          onDone={(stay) => {
+            setPrefill(undefined)
+            setEditing(null)
+            if (!stay) setTab('Tổng quan')
+          }}
+        />
+      )}
+      {tab === 'Lịch sử' && (
+        <History {...common} onEdit={startEditTx} />
+      )}
+      {tab === 'Thống kê' && <Stats {...common} onEditTx={startEditTx} />}
+      {tab === 'Loại & thành viên' && !effectiveReadOnly && <Manage {...common} />}
+
+      {/* Mobile Bottom Nav */}
+      <nav className="bottom-nav" aria-label="Điều hướng chính">
+        <button type="button" className={'bnav-item' + (tab === 'Tổng quan' ? ' on' : '')} onClick={() => { setTab('Tổng quan'); setEditing(null) }}>
+          <PieChart size={18} />Tổng quan
+        </button>
+        <button type="button" className={'bnav-item' + (tab === 'Lịch sử' ? ' on' : '')} onClick={() => { setTab('Lịch sử'); setEditing(null) }}>
+          <HistoryIcon size={18} />Lịch sử
+        </button>
+        {!effectiveReadOnly && (
+          <button
+            type="button"
+            className="bnav-item bnav-add"
+            onClick={() => { setPrefill(undefined); setEditing(null); setTab('Thêm') }}
+          >
+            <Plus size={18} />Thêm
+          </button>
+        )}
+        <button type="button" className={'bnav-item' + (tab === 'Thống kê' ? ' on' : '')} onClick={() => { setTab('Thống kê'); setEditing(null) }}>
+          <BarChart3 size={18} />Thống kê
+        </button>
+        {!effectiveReadOnly && (
+          <button type="button" className={'bnav-item' + (tab === 'Loại & thành viên' ? ' on' : '')} onClick={() => { setTab('Loại & thành viên'); setEditing(null) }}>
+            <Layers size={18} />Quản lý
+          </button>
+        )}
+      </nav>
+
+      {showQrModal && (
+        <GroupQrModal
+          groupName={data.name}
+          editSecret={effectiveReadOnly ? undefined : secret}
+          viewSecret={effectiveReadOnly ? secret : data.viewSecret}
+          readOnly={effectiveReadOnly}
+          onClose={() => setShowQrModal(false)}
+          onCopy={(txt, lbl) => copyText(txt, lbl)}
+        />
+      )}
+
+      {toast && (
+        <div className="toast" role="status" aria-live="polite">{toast}</div>
+      )}
     </>
   )
 }

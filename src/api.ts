@@ -1,4 +1,5 @@
 import { createClient, type RealtimeChannel } from '@supabase/supabase-js'
+import { hashSecret } from './lib/storage'
 import type { GroupData, Tx } from './types'
 
 const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)
@@ -9,27 +10,20 @@ async function rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {
   return data as T
 }
 
-function topicOf(secret: string): string {
-  let h1 = 0x811c9dc5
-  let h2 = 0x9e3779b9
-  for (let i = 0; i < secret.length; i++) {
-    const c = secret.charCodeAt(i)
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0
-    h2 = Math.imul(h2 ^ c, 0x85ebca6b) >>> 0
-  }
-  return `cd-group-${h1.toString(16)}-${h2.toString(16)}`
+function topicOf(key: string): string {
+  return `cd-group-${hashSecret(key)}`
 }
 
 const channels = new Map<string, RealtimeChannel>()
 
-function notifyGroup(secret: string): void {
-  const ch = channels.get(topicOf(secret))
+function notifyGroup(key: string): void {
+  const ch = channels.get(topicOf(key))
   if (!ch) return
   void ch.send({ type: 'broadcast', event: 'changed', payload: { ts: Date.now() } }).catch(() => {})
 }
 
-export function subscribeGroupChanges(secret: string, onChange: () => void): () => void {
-  const topic = topicOf(secret)
+export function subscribeGroupChanges(viewOrEditKey: string, onChange: () => void): () => void {
+  const topic = topicOf(viewOrEditKey)
   const ch = supabase.channel(topic)
   channels.set(topic, ch)
   ch.on('broadcast', { event: 'changed' }, () => onChange()).subscribe()
@@ -39,24 +33,66 @@ export function subscribeGroupChanges(secret: string, onChange: () => void): () 
   }
 }
 
-async function mutate<T>(secret: string, fn: string, args: Record<string, unknown>): Promise<T> {
+async function mutate<T>(secret: string, fn: string, args: Record<string, unknown>, viewSecret?: string): Promise<T> {
   const res = await rpc<T>(fn, args)
   notifyGroup(secret)
+  if (viewSecret) notifyGroup(viewSecret)
   return res
 }
 
 export const createGroup = (name: string) => rpc<string>('create_group', { p_name: name })
 export const fetchGroup = (secret: string) => rpc<GroupData | null>('get_group', { p_secret: secret })
-export const addMember = (secret: string, name: string) => mutate<void>(secret, 'add_member', { p_secret: secret, p_name: name })
-export const updateMemberQr = (secret: string, id: string, qrImage: string | null) =>
-  mutate<void>(secret, 'update_member_qr', { p_secret: secret, p_id: id, p_qr_image: qrImage })
-export const deleteMember = (secret: string, id: string) => mutate<void>(secret, 'delete_member', { p_secret: secret, p_id: id })
-export const addCategory = (secret: string, name: string, parentId: string | null) =>
-  mutate<string>(secret, 'add_category', { p_secret: secret, p_name: name, p_parent: parentId })
-export const renameCategory = (secret: string, id: string, name: string, parentId: string | null) =>
-  mutate<void>(secret, 'rename_category', { p_secret: secret, p_id: id, p_name: name, p_parent: parentId })
-export const deleteCategory = (secret: string, id: string) => mutate<void>(secret, 'delete_category', { p_secret: secret, p_id: id })
-export const saveTx = (secret: string, tx: Omit<Tx, 'id' | 'createdAt'> & { id?: string }) => mutate<void>(secret, 'save_transaction', { p_secret: secret, p_tx: tx })
-export const deleteTx = (secret: string, id: string) => mutate<void>(secret, 'delete_transaction', { p_secret: secret, p_id: id })
-export const restoreTx = (secret: string, id: string) => mutate<void>(secret, 'restore_transaction', { p_secret: secret, p_id: id })
-export const purgeTx = (secret: string, id: string) => mutate<void>(secret, 'purge_transaction', { p_secret: secret, p_id: id })
+export const fetchGroupReadonly = (viewSecret: string) =>
+  rpc<GroupData | null>('get_group_readonly', { p_view_secret: viewSecret })
+
+export const renameGroup = (secret: string, name: string, viewSecret?: string) =>
+  mutate<void>(secret, 'rename_group', { p_secret: secret, p_name: name }, viewSecret)
+
+export const addMember = (secret: string, name: string, viewSecret?: string) =>
+  mutate<void>(secret, 'add_member', { p_secret: secret, p_name: name }, viewSecret)
+
+export const renameMember = (secret: string, id: string, name: string, viewSecret?: string) =>
+  mutate<void>(secret, 'rename_member', { p_secret: secret, p_id: id, p_name: name }, viewSecret)
+
+export const updateMemberQr = (secret: string, id: string, qrImage: string | null, viewSecret?: string) =>
+  mutate<void>(secret, 'update_member_qr', { p_secret: secret, p_id: id, p_qr_image: qrImage }, viewSecret)
+
+export const deleteMember = (secret: string, id: string, viewSecret?: string) =>
+  mutate<void>(secret, 'delete_member', { p_secret: secret, p_id: id }, viewSecret)
+
+export const addCategory = (secret: string, name: string, parentId: string | null, viewSecret?: string) =>
+  mutate<string>(secret, 'add_category', { p_secret: secret, p_name: name, p_parent: parentId }, viewSecret)
+
+export const renameCategory = (secret: string, id: string, name: string, parentId: string | null, viewSecret?: string) =>
+  mutate<void>(secret, 'rename_category', { p_secret: secret, p_id: id, p_name: name, p_parent: parentId }, viewSecret)
+
+export const deleteCategory = (secret: string, id: string, viewSecret?: string) =>
+  mutate<void>(secret, 'delete_category', { p_secret: secret, p_id: id }, viewSecret)
+
+export const saveTx = (
+  secret: string,
+  tx: Omit<Tx, 'id' | 'createdAt'> & { id?: string },
+  viewSecret?: string
+) => mutate<void>(secret, 'save_transaction', { p_secret: secret, p_tx: tx }, viewSecret)
+
+export const deleteTx = (secret: string, id: string, viewSecret?: string) =>
+  mutate<void>(secret, 'delete_transaction', { p_secret: secret, p_id: id }, viewSecret)
+
+export const restoreTx = (secret: string, id: string, viewSecret?: string) =>
+  mutate<void>(secret, 'restore_transaction', { p_secret: secret, p_id: id }, viewSecret)
+
+export const purgeTx = (secret: string, id: string, viewSecret?: string) =>
+  mutate<void>(secret, 'purge_transaction', { p_secret: secret, p_id: id }, viewSecret)
+
+export const importGroupJson = (
+  secret: string,
+  payload: Record<string, unknown>,
+  mode: 'merge' | 'replace',
+  viewSecret?: string
+) =>
+  mutate<{ membersAdded: number; categoriesAdded: number; transactionsAdded: number }>(
+    secret,
+    'import_group_json',
+    { p_secret: secret, p_payload: payload, p_mode: mode },
+    viewSecret
+  )

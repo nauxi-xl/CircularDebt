@@ -2,12 +2,29 @@ import { describe, expect, it } from 'vitest'
 import type { Arrow } from '../types'
 import { layoutArrows, type ArrowLayout } from './graphLayout'
 
-const arrow = (from: string, to: string, amount: number, txId: string): Arrow => ({
-  from,
-  to,
-  amount,
-  entries: [{ txId, from, to, amount, original: amount, date: '2026-12-14', createdAt: '2026-12-14T00:00:00Z' }],
-})
+const arrow = (from: string, to: string, amount: number, txId: string): Arrow => {
+  const entry = {
+    txId,
+    kind: 'loan' as const,
+    categoryId: null,
+    note: '',
+    from,
+    to,
+    amount,
+    original: amount,
+    date: '2026-12-14',
+    createdAt: '2026-12-14T00:00:00Z',
+  }
+  return {
+    from,
+    to,
+    amount,
+    entries: [entry],
+    directEntries: [entry],
+    counterEntries: [],
+    adjustments: [],
+  }
+}
 
 function overlaps(a: ArrowLayout, b: ArrowLayout, pad = 0): boolean {
   return (

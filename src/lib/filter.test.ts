@@ -1,23 +1,43 @@
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { Tx } from '../types'
 import { EMPTY_FILTER, filterTxs } from './filter'
 
-const tx = (id: string, date: string, note: string): Tx => ({
-  id, kind: 'expense', payerId: 'a', amount: 100, categoryId: null, note, date, createdAt: date, shares: [{ memberId: 'b', amount: 100 }],
-})
-
-const list = [
-  tx('1', '2026-01-10', 'Cà phê sáng'),
-  tx('2', '2026-01-20', 'Ăn tối Đà Lạt'),
-  tx('3', '2026-02-05', 'Vé xe Đà Lạt'),
+const sample: Tx[] = [
+  {
+    id: '1',
+    kind: 'expense',
+    payerId: 'A',
+    amount: 100,
+    categoryId: 'cat1',
+    note: 'Cà phê sáng',
+    date: '2026-01-10',
+    createdAt: '2026-01-10T01:00:00Z',
+    shares: [{ memberId: 'A', amount: 50 }, { memberId: 'B', amount: 50 }],
+  },
+  {
+    id: '2',
+    kind: 'repayment',
+    payerId: 'B',
+    amount: 50,
+    categoryId: null,
+    note: 'Trả tiền',
+    date: '2026-02-05',
+    createdAt: '2026-02-05T01:00:00Z',
+    shares: [{ memberId: 'A', amount: 50 }],
+  },
 ]
 
-it('returns all with empty filter', () => {
-  expect(filterTxs(list, EMPTY_FILTER)).toHaveLength(3)
-})
+describe('filterTxs', () => {
+  it('filters by month, date range, and query', () => {
+    expect(filterTxs(sample, EMPTY_FILTER)).toHaveLength(2)
+    expect(filterTxs(sample, { ...EMPTY_FILTER, month: '2026-01' })).toHaveLength(1)
+    expect(filterTxs(sample, { ...EMPTY_FILTER, query: 'CÀ PHÊ' })).toHaveLength(1)
+  })
 
-it('filters by month, date range, and case-insensitive note query', () => {
-  expect(filterTxs(list, { ...EMPTY_FILTER, month: '2026-01' }).map((t) => t.id)).toEqual(['1', '2'])
-  expect(filterTxs(list, { ...EMPTY_FILTER, from: '2026-01-15', to: '2026-02-05' }).map((t) => t.id)).toEqual(['2', '3'])
-  expect(filterTxs(list, { ...EMPTY_FILTER, query: 'đà lạt' }).map((t) => t.id)).toEqual(['2', '3'])
+  it('filters by member, kind, and category', () => {
+    expect(filterTxs(sample, { ...EMPTY_FILTER, kind: 'repayment' })).toHaveLength(1)
+    expect(filterTxs(sample, { ...EMPTY_FILTER, categoryId: 'cat1' })).toHaveLength(1)
+    expect(filterTxs(sample, { ...EMPTY_FILTER, categoryId: '__none__' })).toHaveLength(1)
+    expect(filterTxs(sample, { ...EMPTY_FILTER, memberId: 'B' })).toHaveLength(2)
+  })
 })

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { fetchGroup, subscribeGroupChanges } from './api'
+import { fetchGroup, fetchGroupReadonly, subscribeGroupChanges } from './api'
 import type { GroupData } from './types'
 
-export function useGroup(secret: string) {
+export function useGroup(secret: string, readOnly: boolean) {
   const [data, setData] = useState<GroupData | null>(null)
   const [notFound, setNotFound] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -10,16 +10,16 @@ export function useGroup(secret: string) {
 
   const reload = useCallback(async () => {
     try {
-      const g = await fetchGroup(secret)
+      const g = readOnly ? await fetchGroupReadonly(secret) : await fetchGroup(secret)
       setData(g)
       setNotFound(g === null)
       setFailed(false)
     } catch {
-      setFailed(true) // network/server error: keep the data we already have
+      setFailed(true)
     } finally {
       setLoading(false)
     }
-  }, [secret])
+  }, [secret, readOnly])
 
   useEffect(() => {
     setLoading(true)
