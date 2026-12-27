@@ -45,6 +45,11 @@
 
 * { box-sizing: border-box; }
 
+html, body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -73,6 +78,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
   padding: 16px 0 12px;
   flex-wrap: wrap;
 }
+.top-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .top-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
@@ -154,7 +160,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
 /* Callouts */
 .callout {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 10px 12px;
@@ -163,6 +169,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
   margin-bottom: 12px;
   border: 1px solid var(--line);
   background: var(--card);
+  flex-wrap: wrap;
 }
 .callout.info { background: var(--green-bg); border-color: transparent; }
 .callout.warn { background: var(--amber-bg); border-color: transparent; }
@@ -170,7 +177,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
 .callout-body { flex: 1; min-width: 0; }
 
 /* Layout helpers */
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .field label { font-size: 13px; color: var(--muted); font-weight: 500; }
@@ -196,6 +203,8 @@ input:focus, select:focus, textarea:focus {
 /* Segmented controls */
 .seg {
   display: flex;
+  width: 100%;
+  max-width: 100%;
   border: 1px solid var(--line);
   border-radius: var(--r);
   overflow: hidden;
@@ -225,6 +234,8 @@ input:focus, select:focus, textarea:focus {
   gap: 8px;
   cursor: pointer;
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   text-align: left;
   min-height: 44px;
   transition: border-color 0.15s, background-color 0.15s;
@@ -246,6 +257,7 @@ input:focus, select:focus, textarea:focus {
 }
 
 /* Tables & Lists */
+.table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; }
@@ -265,11 +277,13 @@ tfoot td { font-weight: 600; border-top: 2px solid var(--line); border-bottom: 0
 .list > div > .row { flex-shrink: 0; flex-wrap: nowrap; }
 
 /* Overview layout & Graph */
-.ov { display: grid; gap: 16px; }
-@media (min-width: 900px) { .ov { grid-template-columns: 1.35fr 1fr; align-items: start; } }
+.ov { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; width: 100%; }
+.ov > section { min-width: 0; max-width: 100%; }
+@media (min-width: 900px) { .ov { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; } }
 
 svg.graph {
   width: 100%;
+  max-width: 100%;
   height: auto;
   touch-action: none;
   background: var(--bg);
@@ -385,6 +399,18 @@ svg.graph {
 
 .empty { padding: 32px 12px; text-align: center; color: var(--muted); }
 .me-select { width: auto; min-height: 34px; padding: 4px 10px; font-size: 13px; }
+
+@media (max-width: 600px) {
+  .wrap { padding: 0 12px 92px; }
+  .top { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 0 10px; }
+  .top-head { width: 100%; }
+  .top-actions { width: 100%; gap: 6px; }
+  .me-select { flex: 1 1 130px; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+  .fbar-main > select, .fbar-main > input { min-width: 0; flex: 1 1 120px; }
+  .seg button { padding: 8px 6px; font-size: 13px; min-width: 0; }
+  .bal { flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px; }
+  .bal-name { width: 100%; }
+}
 
 /* Mobile Bottom Nav */
 @media (max-width: 899px) {

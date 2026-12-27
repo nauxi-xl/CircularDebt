@@ -69,7 +69,8 @@ export default function Stats({
       {byMember.length === 0 ? (
         <p className="empty">Chưa có chi tiêu trong bộ lọc.</p>
       ) : (
-        <table style={{ marginBottom: 20 }}>
+        <div className="table-wrap" style={{ marginBottom: 20 }}>
+          <table>
           <thead>
             <tr>
               <th>Người</th>
@@ -100,6 +101,7 @@ export default function Stats({
             })}
           </tbody>
         </table>
+        </div>
       )}
 
       <h2>Theo loại chi</h2>

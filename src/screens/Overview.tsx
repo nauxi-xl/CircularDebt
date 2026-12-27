@@ -199,14 +199,14 @@ export default function Overview({
       <div className="ov">
         <section>
           <div className="seg" style={{ marginBottom: 8 }} role="group" aria-label="Chế độ hiển thị nợ">
-            <button type="button" className={mode === 'raw' ? 'on' : ''} onClick={() => changeMode('raw')}>
-              Từng khoản gốc
+            <button type="button" title="Từng khoản gốc" className={mode === 'raw' ? 'on' : ''} onClick={() => changeMode('raw')}>
+              Từng khoản
             </button>
-            <button type="button" className={mode === 'pairwise' ? 'on' : ''} onClick={() => changeMode('pairwise')}>
-              Bù trừ từng cặp
+            <button type="button" title="Bù trừ từng cặp (giữ nợ vòng)" className={mode === 'pairwise' ? 'on' : ''} onClick={() => changeMode('pairwise')}>
+              Từng cặp
             </button>
-            <button type="button" className={mode === 'minimal' ? 'on' : ''} onClick={() => changeMode('minimal')}>
-              Tối giản toàn nhóm
+            <button type="button" title="Tối giản toàn nhóm (bắc cầu)" className={mode === 'minimal' ? 'on' : ''} onClick={() => changeMode('minimal')}>
+              Tối giản
             </button>
           </div>
 
@@ -218,8 +218,8 @@ export default function Overview({
             </div>
           )}
 
-          <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
-            <div className="row">
+          <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between', gap: 6 }}>
+            <div className="row" style={{ gap: 6 }}>
               <button type="button" className="btn sm" aria-label="Phóng to" onClick={() => zoomBy(1.2)}>
                 <ZoomIn size={14} />
               </button>

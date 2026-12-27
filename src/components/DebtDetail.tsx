@@ -132,13 +132,14 @@ export default function DebtDetail({
           selectedArrow.adjustments.length === 0 ? (
             <p className="muted">Không có dòng chi tiết.</p>
           ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Khoản / Diễn giải</th>
-                  <th className="n">Tác động</th>
-                </tr>
-              </thead>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Khoản / Diễn giải</th>
+                    <th className="n">Tác động</th>
+                  </tr>
+                </thead>
               <tbody>
                 {selectedArrow.directEntries.map((e, i) => {
                   const cat = catName(e.categoryId)
@@ -220,6 +221,7 @@ export default function DebtDetail({
                 </tr>
               </tfoot>
             </table>
+            </div>
           )}
         </>
       ) : selectedMemberId ? (
@@ -269,14 +271,15 @@ export default function DebtDetail({
           {allPersonRows.length === 0 ? (
             <p className="muted">Không có khoản nợ nào.</p>
           ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Ngày</th>
-                  <th>Chiều nợ</th>
-                  <th className="n">Số tiền</th>
-                </tr>
-              </thead>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ngày</th>
+                    <th>Chiều nợ</th>
+                    <th className="n">Số tiền</th>
+                  </tr>
+                </thead>
               <tbody>
                 {allPersonRows.map((e, i) => {
                   const tx = txById(e.txId)
@@ -297,6 +300,7 @@ export default function DebtDetail({
                 })}
               </tbody>
             </table>
+            </div>
           )}
         </>
       ) : (

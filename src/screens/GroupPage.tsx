@@ -82,12 +82,15 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
   return (
     <>
       <div className="top">
-        <div>
-          <div className="top-title">
-            <h1>{data.name}</h1>
-            {effectiveReadOnly && <span className="badge amber">Chỉ xem</span>}
+        <div className="top-head">
+          <div>
+            <div className="top-title">
+              <h1>{data.name}</h1>
+              {effectiveReadOnly && <span className="badge amber">Chỉ xem</span>}
+            </div>
+            <div className="muted">{data.members.length} thành viên</div>
           </div>
-          <div className="muted">{data.members.length} thành viên</div>
+          <ThemeToggle />
         </div>
 
         <div className="top-actions">
@@ -116,7 +119,6 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
           >
             <Copy size={15} />Chép link
           </button>
-          <ThemeToggle />
         </div>
       </div>
 

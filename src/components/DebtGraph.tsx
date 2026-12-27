@@ -13,7 +13,7 @@ const R = 24
 
 export function defaultPositions(members: Member[]): Record<string, P> {
   const out: Record<string, P> = {}
-  const radius = members.length > 8 ? 156 : 140
+  const radius = members.length > 8 ? 132 : 120
   members.forEach((m, i) => {
     const a = (2 * Math.PI * i) / Math.max(1, members.length) - Math.PI / 2
     out[m.id] = { x: GRAPH_SIZE / 2 + radius * Math.cos(a), y: GRAPH_SIZE / 2 + radius * Math.sin(a) }
@@ -86,7 +86,7 @@ export default function DebtGraph({
     pt.x = e.clientX; pt.y = e.clientY
     const q = pt.matrixTransform(svg.current!.getScreenCTM()!.inverse())
     return {
-      x: Math.min(GRAPH_SIZE - R, Math.max(R, q.x)),
+      x: Math.min(GRAPH_SIZE - R - 18, Math.max(R + 18, q.x)),
       y: Math.min(GRAPH_SIZE - R - 20, Math.max(R, q.y)),
     }
   }
