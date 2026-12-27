@@ -482,3 +482,27 @@ svg.graph {
 }
 .chip.on { background: var(--green-bg); color: var(--green); border-color: var(--green); font-weight: 600; }
 .itemized-summary { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; }
+
+/* Quick copy pills, Ego/Animated Graph, Cycle cancel & Batch settle */
+.copy-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; justify-content: center; }
+.graph-wrap { display: grid; gap: 6px; }
+.step-banner {
+  background: var(--amber-bg);
+  color: var(--ink);
+  border-radius: var(--r-sm);
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.edge-flow {
+  stroke-dasharray: 8 6;
+  animation: edgeFlow 0.9s linear infinite;
+  pointer-events: none;
+}
+@keyframes edgeFlow {
+  from { stroke-dashoffset: 28; }
+  to { stroke-dashoffset: 0; }
+}
+.step-controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+.cycle-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.batch-list { display: grid; gap: 6px; max-height: 280px; overflow-y: auto; margin: 10px 0; }

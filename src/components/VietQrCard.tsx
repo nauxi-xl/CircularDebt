@@ -1,10 +1,12 @@
-import { Download, Eye, EyeOff, Maximize2, X } from 'lucide-react'
+import { Check, Copy, Download, Eye, EyeOff, ImageDown, Maximize2, X } from 'lucide-react'
 import QRCode from 'qrcode'
 import { useEffect, useMemo, useState } from 'react'
 import { formatVnd } from '../lib/money'
+import { renderPaymentCardPng } from '../lib/paymentCardPng'
 import { decodeQrPayloadFromDataUrl, isValidQrDataUrl } from '../lib/qrImage'
-import { defaultTransferMemo, enrichVietQrPayload, extractVietQrInfo, findBankByBin } from '../lib/vietqr'
-import type { Member } from '../types'
+import { downloadOrSharePng } from '../lib/summaryPng'
+import { defaultTransferMemo, enrichVietQrPayload, extractVietQrInfo, findBankByBin, stripVietnamese } from '../lib/vietqr'
+import type { Arrow, Member } from '../types'
 
 interface Props {
   receiver: Member
@@ -13,6 +15,9 @@ interface Props {
   amount: number
   editableMemo?: boolean
   compact?: boolean
+  arrow?: Arrow
+  members?: Member[]
+  onToast?: (msg: string) => void
 }
 
 const decodedCache = new Map<string, string | null>()
@@ -24,6 +29,9 @@ export default function VietQrCard({
   amount,
   editableMemo = true,
   compact = false,
+  arrow,
+  members,
+  onToast,
 }: Props) {
   const staticQr = isValidQrDataUrl(receiver.qrImage) ? receiver.qrImage : null
   const [detectedPayload, setDetectedPayload] = useState<string | null>(null)
@@ -33,6 +41,8 @@ export default function VietQrCard({
   const [memo, setMemo] = useState(() => defaultTransferMemo(groupName, fromName, receiver.name))
   const [memoEdited, setMemoEdited] = useState(false)
   const [dynamicUrl, setDynamicUrl] = useState('')
+  const [copiedKey, setCopiedKey] = useState<'stk' | 'amt' | 'memo' | null>(null)
+  const [cardBusy, setCardBusy] = useState(false)
 
   useEffect(() => {
     if (!memoEdited) {
@@ -69,6 +79,7 @@ export default function VietQrCard({
   const basePayload = receiver.qrPayload || detectedPayload || null
   const vietInfo = useMemo(() => extractVietQrInfo(basePayload), [basePayload])
   const bank = vietInfo ? findBankByBin(vietInfo.bankBin) : undefined
+  const cleanMemo = useMemo(() => stripVietnamese(memo).slice(0, 50), [memo])
 
   const dynamicPayload = useMemo(() => {
     if (!vietInfo || !basePayload) return null
@@ -93,12 +104,81 @@ export default function VietQrCard({
 
   const activeUrl = vietInfo && useDynamic && dynamicUrl ? dynamicUrl : staticQr
 
+  async function copyQuick(key: 'stk' | 'amt' | 'memo', value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500)
+      onToast?.(`Đã chép ${label}: ${value}`)
+    } catch {
+      onToast?.('Không chép được tự động.')
+    }
+  }
+
+  async function exportPersonalCard() {
+    if (!arrow || !members || cardBusy) return
+    setCardBusy(true)
+    try {
+      const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+      const dataUrl = await renderPaymentCardPng({
+        groupName,
+        arrow,
+        fromName,
+        toName: receiver.name,
+        members,
+        theme,
+        qrDataUrl: activeUrl,
+        memo: cleanMemo,
+        bankShortName: bank?.shortName,
+        accountNo: vietInfo?.accountNo,
+      })
+      const slug = `${fromName}-tra-${receiver.name}`.replace(/\s+/g, '-').toLowerCase()
+      const res = await downloadOrSharePng(dataUrl, `the-thanh-toan-${slug}.png`, `${fromName} chuyển cho ${receiver.name}`)
+      onToast?.(res === 'shared' ? 'Đã mở chia sẻ thẻ thanh toán.' : 'Đã tải ảnh thẻ thanh toán kèm VietQR.')
+    } catch (e) {
+      onToast?.((e as Error).message)
+    } finally {
+      setCardBusy(false)
+    }
+  }
+
   if (!staticQr && !vietInfo) {
     return (
       <div className="qr-box">
-        <div className="muted">
-          Chưa có mã QR của {receiver.name}. Tải ảnh QR hoặc nhập Ngân hàng + STK ở tab “Loại & thành viên”.
+        <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+          <div className="muted" style={{ flex: 1, textAlign: 'left' }}>
+            Chưa có mã QR của {receiver.name}. Tải ảnh QR hoặc nhập Ngân hàng + STK ở tab “Loại & thành viên”.
+          </div>
+          {arrow && members && (
+            <button type="button" className="btn sm" disabled={cardBusy} onClick={exportPersonalCard}>
+              <ImageDown size={14} />{cardBusy ? 'Đang tạo…' : 'Thẻ đòi nợ'}
+            </button>
+          )}
         </div>
+        {(amount > 0 || cleanMemo) && (
+          <div className="copy-pills" style={{ marginTop: 8 }}>
+            {amount > 0 && (
+              <button
+                type="button"
+                className={'btn sm' + (copiedKey === 'amt' ? ' pos' : '')}
+                onClick={() => copyQuick('amt', String(Math.round(amount)), 'số tiền')}
+              >
+                {copiedKey === 'amt' ? <Check size={13} /> : <Copy size={13} />}
+                Chép số tiền
+              </button>
+            )}
+            {cleanMemo && (
+              <button
+                type="button"
+                className={'btn sm' + (copiedKey === 'memo' ? ' pos' : '')}
+                onClick={() => copyQuick('memo', cleanMemo, 'nội dung CK')}
+              >
+                {copiedKey === 'memo' ? <Check size={13} /> : <Copy size={13} />}
+                Chép nội dung
+              </button>
+            )}
+          </div>
+        )}
       </div>
     )
   }
@@ -125,6 +205,11 @@ export default function VietQrCard({
             )}
           </div>
           <div className="row">
+            {arrow && members && (
+              <button type="button" className="btn sm primary" disabled={cardBusy} onClick={exportPersonalCard} title="Xuất ảnh thẻ đòi nợ cá nhân kèm VietQR">
+                <ImageDown size={14} />{cardBusy ? 'Đang tạo…' : 'Thẻ đòi nợ'}
+              </button>
+            )}
             <button type="button" className="btn sm" onClick={() => setLightbox(true)} title="Phóng to QR">
               <Maximize2 size={14} />Phóng to
             </button>
@@ -133,6 +218,41 @@ export default function VietQrCard({
             </button>
           </div>
         </div>
+
+        {(vietInfo || amount > 0 || cleanMemo) && (
+          <div className="copy-pills">
+            {vietInfo && (
+              <button
+                type="button"
+                className={'btn sm' + (copiedKey === 'stk' ? ' pos' : '')}
+                onClick={() => copyQuick('stk', vietInfo.accountNo, 'STK')}
+              >
+                {copiedKey === 'stk' ? <Check size={13} /> : <Copy size={13} />}
+                Chép STK
+              </button>
+            )}
+            {amount > 0 && (
+              <button
+                type="button"
+                className={'btn sm' + (copiedKey === 'amt' ? ' pos' : '')}
+                onClick={() => copyQuick('amt', String(Math.round(amount)), 'số tiền')}
+              >
+                {copiedKey === 'amt' ? <Check size={13} /> : <Copy size={13} />}
+                Chép số tiền
+              </button>
+            )}
+            {cleanMemo && (
+              <button
+                type="button"
+                className={'btn sm' + (copiedKey === 'memo' ? ' pos' : '')}
+                onClick={() => copyQuick('memo', cleanMemo, 'nội dung CK')}
+              >
+                {copiedKey === 'memo' ? <Check size={13} /> : <Copy size={13} />}
+                Chép nội dung
+              </button>
+            )}
+          </div>
+        )}
 
         {showQr && (
           <>

@@ -1,15 +1,16 @@
-import { Copy, ImageDown, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { Check, CheckCheck, Copy, Crosshair, ImageDown, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { saveTx } from '../api'
 import DebtDetail from '../components/DebtDetail'
 import DebtGraph, { computeFitView, DEFAULT_VIEW, defaultPositions, type GraphView } from '../components/DebtGraph'
-import NettingPanel from '../components/NettingPanel'
+import NettingPanel, { type HighlightMeta } from '../components/NettingPanel'
 import TxFilterBar from '../components/TxFilterBar'
 import VietQrCard from '../components/VietQrCard'
 import { getInitials, memberColor } from '../lib/avatar'
-import { analyzeDebts, type EdgeRef } from '../lib/debts'
+import { analyzeDebts, type EdgeRef, type NettingCycle } from '../lib/debts'
 import { EMPTY_FILTER, filterTxs, type TxFilter } from '../lib/filter'
 import { formatVnd, parseVnd } from '../lib/money'
+import { buildCycleCancelTxs, buildEgoGraph } from '../lib/nettingActions'
 import { buildShareSummary } from '../lib/shareSummary'
 import { loadGroupPref, saveGroupPref } from '../lib/storage'
 import { downloadOrSharePng, renderSummaryPng } from '../lib/summaryPng'
@@ -40,20 +41,40 @@ export default function Overview({
   const [filter, setFilter] = useState<TxFilter>(EMPTY_FILTER)
   const [selected, setSelected] = useState<string | null>(null)
   const [arrow, setArrow] = useState<Arrow | null>(null)
+  const [egoMode, setEgoMode] = useState(false)
   const [highlightedEdges, setHighlightedEdges] = useState<EdgeRef[] | null>(null)
+  const [highlightMeta, setHighlightMeta] = useState<HighlightMeta | null>(null)
 
   const [settling, setSettling] = useState<Arrow | null>(null)
   const [settleAmountStr, setSettleAmountStr] = useState('')
   const [allowOverpay, setAllowOverpay] = useState(false)
+  const [cancelingCycle, setCancelingCycle] = useState<NettingCycle | null>(null)
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [batchKeys, setBatchKeys] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
   useEffect(() => {
-    if (!settling) return
-    const f = (e: KeyboardEvent) => e.key === 'Escape' && !busy && setSettling(null)
+    if (!myMemberId && egoMode) setEgoMode(false)
+  }, [myMemberId, egoMode])
+
+  useEffect(() => {
+    if (!settling && !cancelingCycle && !batchOpen) return
+    const f = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        setSettling(null)
+        setCancelingCycle(null)
+        setBatchOpen(false)
+      }
+    }
     addEventListener('keydown', f)
     return () => removeEventListener('keydown', f)
-  }, [settling, busy])
+  }, [settling, cancelingCycle, batchOpen, busy])
+
+  const handleHighlightEdges = useCallback((edges: EdgeRef[] | null, meta?: HighlightMeta | null) => {
+    setHighlightedEdges(edges)
+    setHighlightMeta(meta ?? null)
+  }, [])
 
   const months = useMemo(
     () => [...new Set(data.transactions.map((t) => t.date.slice(0, 7)))].sort().reverse(),
@@ -65,7 +86,16 @@ export default function Overview({
   const arrows =
     mode === 'raw' ? analysis.rawArrows : mode === 'pairwise' ? analysis.pairwiseArrows : analysis.minimalArrows
   const bal = analysis.balances
-  const positions = { ...defaultPositions(data.members), ...savedPos }
+  const basePositions = { ...defaultPositions(data.members), ...savedPos }
+  const isCyclePreview = highlightMeta?.kind === 'cycle' && mode === 'minimal'
+  const baseGraphArrows = isCyclePreview ? analysis.pairwiseArrows : arrows
+  const egoData = useMemo(
+    () => (egoMode && myMemberId ? buildEgoGraph(myMemberId, data.members, baseGraphArrows) : null),
+    [egoMode, myMemberId, data.members, baseGraphArrows]
+  )
+  const graphMembers = egoData ? egoData.members : data.members
+  const graphArrows = egoData ? egoData.arrows : baseGraphArrows
+  const positions = egoData ? egoData.positions : basePositions
   const name = (id: string) => data.members.find((m) => m.id === id)?.name ?? '?'
 
   const hasNettingRepayments = useMemo(
@@ -82,6 +112,7 @@ export default function Overview({
     saveGroupPref(secret, 'mode', next)
     setArrow(null)
     setHighlightedEdges(null)
+    setHighlightMeta(null)
   }
 
   function openSettleDialog(a: Arrow) {
@@ -176,6 +207,73 @@ export default function Overview({
     }
   }
 
+  async function confirmCancelCycle() {
+    if (!cancelingCycle || busy || readOnly) return
+    setBusy(true); setErr('')
+    try {
+      const memberNames = new Map(data.members.map((m) => [m.id, m.name]))
+      const txs = buildCycleCancelTxs(cancelingCycle, memberNames, today(), myMemberName)
+      for (const t of txs) {
+        await saveTx(secret, t, data.viewSecret)
+      }
+      setCancelingCycle(null)
+      setHighlightedEdges(null)
+      setHighlightMeta(null)
+      await reload()
+      onToast('Đã triệt tiêu vòng nợ (0đ thực chuyển).')
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const arrowKey = (a: Arrow, idx: number) => `${a.from}->${a.to}-${idx}`
+
+  function openBatchDialog() {
+    setErr('')
+    setBatchKeys(new Set(arrows.map((a, idx) => arrowKey(a, idx))))
+    setBatchOpen(true)
+  }
+
+  async function confirmBatchSettle() {
+    if (busy || readOnly) return
+    const selectedList = arrows.filter((a, idx) => batchKeys.has(arrowKey(a, idx)))
+    if (selectedList.length === 0) {
+      setErr('Chọn ít nhất 1 khoản cần tất toán.')
+      return
+    }
+    setBusy(true); setErr('')
+    try {
+      for (const a of selectedList) {
+        await saveTx(
+          secret,
+          {
+            kind: 'repayment',
+            payerId: a.from,
+            amount: a.amount,
+            categoryId: null,
+            note: a.isIndirect ? 'Trả nợ (tất toán theo bù trừ)' : 'Trả nợ (tất toán hàng loạt)',
+            date: today(),
+            isNettingSettlement: !!a.isIndirect,
+            updatedByName: myMemberName ?? undefined,
+            shares: [{ memberId: a.to, amount: a.amount }],
+          },
+          data.viewSecret
+        )
+      }
+      setBatchOpen(false)
+      setArrow(null)
+      setSelected(null)
+      await reload()
+      onToast(`Đã tất toán ${selectedList.length} khoản.`)
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const shownArrows = arrow
     ? [arrow]
     : selected
@@ -246,28 +344,48 @@ export default function Overview({
 
           <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between', gap: 6 }}>
             <div className="row" style={{ gap: 6 }}>
+              {myMemberId && (
+                <button
+                  type="button"
+                  className={'btn sm' + (egoMode ? ' primary' : '')}
+                  onClick={() => {
+                    setEgoMode(!egoMode)
+                    setView(DEFAULT_VIEW)
+                  }}
+                  title="Chỉ hiện mạng lưới nợ xoay quanh bạn"
+                >
+                  <Crosshair size={14} />Soi mình
+                </button>
+              )}
               <button type="button" className="btn sm" aria-label="Phóng to" onClick={() => zoomBy(1.2)}>
                 <ZoomIn size={14} />
               </button>
               <button type="button" className="btn sm" aria-label="Thu nhỏ" onClick={() => zoomBy(1 / 1.2)}>
                 <ZoomOut size={14} />
               </button>
-              <button type="button" className="btn sm" onClick={() => setView(computeFitView(data.members, positions))}>
+              <button type="button" className="btn sm" onClick={() => setView(computeFitView(graphMembers, positions))}>
                 <Maximize2 size={14} />Vừa khung
               </button>
-              <button
-                type="button"
-                className="btn sm"
-                onClick={() => {
-                  setSavedPos({})
-                  saveGroupPref(secret, 'pos', {})
-                  setView(DEFAULT_VIEW)
-                }}
-              >
-                <RotateCcw size={14} />Sắp lại
-              </button>
+              {!egoMode && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => {
+                    setSavedPos({})
+                    saveGroupPref(secret, 'pos', {})
+                    setView(DEFAULT_VIEW)
+                  }}
+                >
+                  <RotateCcw size={14} />Sắp lại
+                </button>
+              )}
             </div>
             <div className="row" style={{ gap: 6 }}>
+              {!readOnly && arrows.length >= 2 && (
+                <button type="button" className="btn sm" onClick={openBatchDialog}>
+                  <CheckCheck size={14} />Tất toán nhiều khoản
+                </button>
+              )}
               <button type="button" className="btn sm" onClick={exportSummaryImage}>
                 <ImageDown size={14} />Xuất ảnh
               </button>
@@ -277,22 +395,33 @@ export default function Overview({
             </div>
           </div>
 
-          {arrows.length === 0 ? (
-            <div className="card empty">Chưa ai nợ ai trong bộ lọc hiện tại.</div>
+          {graphArrows.length === 0 ? (
+            <div className="card empty">
+              {egoMode ? 'Bạn không có khoản nợ nào trong bộ lọc hiện tại.' : 'Chưa ai nợ ai trong bộ lọc hiện tại.'}
+            </div>
           ) : (
             <DebtGraph
-              members={data.members}
-              arrows={arrows}
+              members={graphMembers}
+              arrows={graphArrows}
               balances={bal}
               selected={selected}
               selectedArrow={arrow}
               highlightedEdges={highlightedEdges}
+              egoMemberId={egoMode ? myMemberId : null}
+              activeStepBanner={
+                highlightMeta
+                  ? isCyclePreview
+                    ? `${highlightMeta.label} · xem trước khi tối giản`
+                    : highlightMeta.label
+                  : null
+              }
               positions={positions}
               view={view}
               onViewChange={setView}
               onSelectMember={(id) => { setSelected(id); setArrow(null) }}
               onSelectArrow={(a) => { setArrow(a); setSelected(null) }}
               onMove={(id, p) => {
+                if (egoMode) return
                 const next = { ...savedPos, [id]: p }
                 setSavedPos(next)
                 saveGroupPref(secret, 'pos', next)
@@ -342,12 +471,15 @@ export default function Overview({
             onSelectArrow={(a) => { setArrow(a); setSelected(null) }}
             onSettle={readOnly ? undefined : openSettleDialog}
             onEditTx={readOnly ? undefined : onEditTx}
+            onToast={onToast}
           />
 
           <NettingPanel
             explanation={analysis.explanation}
             members={data.members}
-            onHighlightEdges={setHighlightedEdges}
+            readOnly={readOnly}
+            onHighlightEdges={handleHighlightEdges}
+            onCancelCycle={readOnly ? undefined : (c) => { setErr(''); setCancelingCycle(c) }}
           />
         </section>
       </div>
@@ -439,6 +571,74 @@ export default function Overview({
               </button>
               <button type="button" className="btn primary" disabled={busy} onClick={confirmSettle}>
                 {busy ? 'Đang lưu…' : 'Xác nhận đã trả'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cancelingCycle && !readOnly && (
+        <div className="overlay" role="dialog" aria-modal="true" onClick={() => !busy && setCancelingCycle(null)}>
+          <div className="dialog" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ marginTop: 0 }}>Chốt xóa vòng nợ (0đ)</h2>
+            <p style={{ marginTop: 4 }}>
+              Hệ thống sẽ ghi <b>{cancelingCycle.edges.length} khoản trả nợ bù trừ</b> mỗi khoản{' '}
+              <b>{formatVnd(cancelingCycle.amount)}</b> dọc theo vòng:
+            </p>
+            <div className="card" style={{ marginBottom: 12, fontSize: 13 }}>
+              <b>{cancelingCycle.path.map(name).join(' → ')}</b>
+              <div className="muted" style={{ marginTop: 4 }}>
+                Số dư ròng của tất cả thành viên giữ nguyên 100%, không ai phải chuyển tiền thật.
+              </div>
+            </div>
+            {err && <div className="err" role="alert">{err}</div>}
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn" disabled={busy} onClick={() => setCancelingCycle(null)}>Hủy</button>
+              <button type="button" className="btn primary" disabled={busy} onClick={confirmCancelCycle}>
+                <Check size={15} />{busy ? 'Đang chốt…' : 'Xác nhận xóa vòng'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {batchOpen && !readOnly && (
+        <div className="overlay" role="dialog" aria-modal="true" onClick={() => !busy && setBatchOpen(false)}>
+          <div className="dialog" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ marginTop: 0 }}>Tất toán nhiều khoản</h2>
+            <p className="muted" style={{ marginTop: 2 }}>
+              Chọn các khoản đã chuyển tiền xong để ghi nhận trả nợ cùng lúc:
+            </p>
+            <div className="batch-list">
+              {arrows.map((a, idx) => {
+                const k = arrowKey(a, idx)
+                const checked = batchKeys.has(k)
+                return (
+                  <label key={k} className="card row" style={{ justifyContent: 'space-between', cursor: 'pointer' }}>
+                    <span className="row" style={{ flex: 1 }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        style={{ width: 'auto', minHeight: 0 }}
+                        onChange={(e) => {
+                          const next = new Set(batchKeys)
+                          if (e.target.checked) next.add(k)
+                          else next.delete(k)
+                          setBatchKeys(next)
+                        }}
+                      />
+                      <span>{name(a.from)} → {name(a.to)}</span>
+                    </span>
+                    <b className="neg">{formatVnd(a.amount)}</b>
+                  </label>
+                )
+              })}
+            </div>
+            {err && <div className="err" role="alert">{err}</div>}
+            <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+              <button type="button" className="btn" disabled={busy} onClick={() => setBatchOpen(false)}>Hủy</button>
+              <button type="button" className="btn primary" disabled={busy || batchKeys.size === 0} onClick={confirmBatchSettle}>
+                <Check size={15} />{busy ? 'Đang tất toán…' : `Xác nhận (${batchKeys.size} khoản)`}
               </button>
             </div>
           </div>

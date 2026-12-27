@@ -18,6 +18,7 @@ interface Props {
   onSelectArrow?: (a: Arrow) => void
   onSettle?: (a: Arrow) => void
   onEditTx?: (tx: Tx) => void
+  onToast?: (msg: string) => void
 }
 
 const KIND_LABELS = {
@@ -40,6 +41,7 @@ export default function DebtDetail({
   onSelectArrow,
   onSettle,
   onEditTx,
+  onToast,
 }: Props) {
   const [inspectTx, setInspectTx] = useState<Tx | null>(null)
 
@@ -79,6 +81,9 @@ export default function DebtDetail({
           groupName={groupName}
           fromName={name(selectedArrow.from)}
           amount={selectedArrow.amount}
+          arrow={selectedArrow}
+          members={members}
+          onToast={onToast}
         />
       )}
 

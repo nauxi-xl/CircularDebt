@@ -1,18 +1,33 @@
-import { ChevronDown, ChevronRight } from 'lucide-react'
-import { useState } from 'react'
-import type { EdgeRef, NettingExplanation } from '../lib/debts'
+import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import type { EdgeRef, NettingCycle, NettingExplanation } from '../lib/debts'
 import { formatVnd } from '../lib/money'
 import type { Member } from '../types'
+
+export interface HighlightMeta {
+  label: string
+  kind: 'cycle' | 'bridge'
+}
 
 interface Props {
   explanation: NettingExplanation
   members: Member[]
-  onHighlightEdges: (edges: EdgeRef[] | null) => void
+  readOnly?: boolean
+  onHighlightEdges: (edges: EdgeRef[] | null, meta?: HighlightMeta | null) => void
+  onCancelCycle?: (cycle: NettingCycle) => void
 }
 
-export default function NettingPanel({ explanation, members, onHighlightEdges }: Props) {
+export default function NettingPanel({
+  explanation,
+  members,
+  readOnly,
+  onHighlightEdges,
+  onCancelCycle,
+}: Props) {
   const [open, setOpen] = useState(false)
   const [activeKey, setActiveKey] = useState<string | null>(null)
+  const [playing, setPlaying] = useState(false)
+  const [playIdx, setPlayIdx] = useState(0)
   const name = (id: string) => members.find((m) => m.id === id)?.name ?? '?'
 
   const hasAnyStep =
@@ -20,16 +35,79 @@ export default function NettingPanel({ explanation, members, onHighlightEdges }:
     explanation.cycles.length > 0 ||
     explanation.bridges.length > 0
 
+  const playableSteps = useMemo(() => {
+    const out: { key: string; edges: EdgeRef[]; meta: HighlightMeta }[] = []
+    for (const c of explanation.cycles) {
+      out.push({
+        key: `c-${c.index}`,
+        edges: c.edges,
+        meta: {
+          kind: 'cycle',
+          label: `Vòng #${c.index}: ${c.path.map(name).join(' → ')} (−${formatVnd(c.amount)}/cạnh)`,
+        },
+      })
+    }
+    for (const b of explanation.bridges) {
+      out.push({
+        key: `b-${b.index}`,
+        edges: [...b.edgesBefore, b.edgeAfter],
+        meta: {
+          kind: 'bridge',
+          label: `Bắc cầu #${b.index}: ${name(b.from)} → ${name(b.to)} qua ${name(b.via)} (${formatVnd(b.amount)})`,
+        },
+      })
+    }
+    return out
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [explanation.cycles, explanation.bridges, members])
+
+  useEffect(() => {
+    if (!playing || playableSteps.length === 0) return
+    const step = playableSteps[playIdx % playableSteps.length]
+    setActiveKey(step.key)
+    onHighlightEdges(step.edges, step.meta)
+
+    const timer = setInterval(() => {
+      setPlayIdx((prev) => (prev + 1) % playableSteps.length)
+    }, 2200)
+    return () => clearInterval(timer)
+  }, [playing, playIdx, playableSteps, onHighlightEdges])
+
+  useEffect(() => {
+    if (playableSteps.length === 0 && playing) {
+      setPlaying(false)
+      setActiveKey(null)
+      onHighlightEdges(null, null)
+    }
+  }, [playableSteps.length, playing, onHighlightEdges])
+
   if (!hasAnyStep && explanation.savedAmount === 0) return null
 
-  const toggleHighlight = (key: string, edges: EdgeRef[]) => {
+  const toggleHighlight = (key: string, edges: EdgeRef[], meta: HighlightMeta) => {
+    setPlaying(false)
     if (activeKey === key) {
       setActiveKey(null)
-      onHighlightEdges(null)
+      onHighlightEdges(null, null)
     } else {
       setActiveKey(key)
-      onHighlightEdges(edges)
+      onHighlightEdges(edges, meta)
     }
+  }
+
+  const jumpToStep = (idx: number) => {
+    if (playableSteps.length === 0) return
+    const normalized = ((idx % playableSteps.length) + playableSteps.length) % playableSteps.length
+    setPlaying(false)
+    setPlayIdx(normalized)
+    const step = playableSteps[normalized]
+    setActiveKey(step.key)
+    onHighlightEdges(step.edges, step.meta)
+  }
+
+  const stopPlayback = () => {
+    setPlaying(false)
+    setActiveKey(null)
+    onHighlightEdges(null, null)
   }
 
   return (
@@ -42,8 +120,7 @@ export default function NettingPanel({ explanation, members, onHighlightEdges }:
           const next = !open
           setOpen(next)
           if (!next) {
-            setActiveKey(null)
-            onHighlightEdges(null)
+            stopPlayback()
           }
         }}
         aria-expanded={open}
@@ -72,6 +149,36 @@ export default function NettingPanel({ explanation, members, onHighlightEdges }:
             </div>
           </div>
 
+          {playableSteps.length > 0 && (
+            <div className="step-controls">
+              <button
+                type="button"
+                className={'btn sm' + (playing ? ' primary' : '')}
+                onClick={() => {
+                  if (playing) {
+                    setPlaying(false)
+                  } else {
+                    setPlayIdx(0)
+                    setPlaying(true)
+                  }
+                }}
+              >
+                {playing ? <><Pause size={13} />Tạm dừng</> : <><Play size={13} />Phát từng bước ({playableSteps.length})</>}
+              </button>
+              <button type="button" className="btn sm" onClick={() => jumpToStep(playIdx - 1)} aria-label="Bước trước">
+                <ChevronLeft size={14} />
+              </button>
+              <button type="button" className="btn sm" onClick={() => jumpToStep(playIdx + 1)} aria-label="Bước tiếp">
+                <ChevronRight size={14} />
+              </button>
+              {activeKey && (
+                <button type="button" className="btn sm" onClick={stopPlayback} title="Tắt minh họa">
+                  <RotateCcw size={13} />
+                </button>
+              )}
+            </div>
+          )}
+
           {explanation.pairwiseSteps.length > 0 && (
             <div className="netting-layer">
               <div style={{ fontWeight: 600, marginBottom: 4 }}>
@@ -98,19 +205,39 @@ export default function NettingPanel({ explanation, members, onHighlightEdges }:
               <div style={{ fontWeight: 600, marginBottom: 4 }}>
                 Tầng 2 — Triệt tiêu vòng nợ (−{formatVnd(explanation.stage2FlowSaved)})
               </div>
-              <div className="muted" style={{ marginBottom: 4 }}>Bấm hoặc rê vào vòng để xem trên đồ thị:</div>
+              <div className="muted" style={{ marginBottom: 4 }}>Bấm hoặc phát từng bước để xem trên đồ thị:</div>
               {explanation.cycles.map((c) => {
                 const key = `c-${c.index}`
+                const meta: HighlightMeta = {
+                  kind: 'cycle',
+                  label: `Vòng #${c.index}: ${c.path.map(name).join(' → ')} (−${formatVnd(c.amount)}/cạnh)`,
+                }
                 return (
                   <div
                     key={key}
                     className={'netting-step' + (activeKey === key ? ' active' : '')}
-                    onMouseEnter={() => onHighlightEdges(c.edges)}
-                    onMouseLeave={() => activeKey !== key && onHighlightEdges(null)}
-                    onClick={() => toggleHighlight(key, c.edges)}
+                    onMouseEnter={() => !playing && onHighlightEdges(c.edges, meta)}
+                    onMouseLeave={() => !playing && activeKey !== key && onHighlightEdges(null, null)}
+                    onClick={() => toggleHighlight(key, c.edges, meta)}
                   >
-                    <span className="badge amber" style={{ marginRight: 6 }}>Vòng #{c.index}</span>
-                    {c.path.map(name).join(' → ')}: mỗi cạnh giảm {formatVnd(c.amount)} ({c.edgeCount} cạnh = −{formatVnd(c.flowSaved)})
+                    <div className="cycle-actions">
+                      <div style={{ flex: 1 }}>
+                        <span className="badge amber" style={{ marginRight: 6 }}>Vòng #{c.index}</span>
+                        {c.path.map(name).join(' → ')}: mỗi cạnh giảm {formatVnd(c.amount)} ({c.edgeCount} cạnh = −{formatVnd(c.flowSaved)})
+                      </div>
+                      {!readOnly && onCancelCycle && (
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onCancelCycle(c)
+                          }}
+                        >
+                          <CheckCircle2 size={13} />Chốt xóa vòng 0đ
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )
               })}
@@ -122,17 +249,21 @@ export default function NettingPanel({ explanation, members, onHighlightEdges }:
               <div style={{ fontWeight: 600, marginBottom: 4 }}>
                 Tầng 3 — Điều chuyển bắc cầu (−{formatVnd(explanation.stage3FlowSaved)})
               </div>
-              <div className="muted" style={{ marginBottom: 4 }}>Bấm hoặc rê vào bước để xem đường nối trên đồ thị:</div>
+              <div className="muted" style={{ marginBottom: 4 }}>Bấm hoặc phát từng bước để xem đường nối trên đồ thị:</div>
               {explanation.bridges.map((b) => {
                 const key = `b-${b.index}`
                 const edges = [...b.edgesBefore, b.edgeAfter]
+                const meta: HighlightMeta = {
+                  kind: 'bridge',
+                  label: `Bắc cầu #${b.index}: ${name(b.from)} → ${name(b.to)} qua ${name(b.via)} (${formatVnd(b.amount)})`,
+                }
                 return (
                   <div
                     key={key}
                     className={'netting-step' + (activeKey === key ? ' active' : '')}
-                    onMouseEnter={() => onHighlightEdges(edges)}
-                    onMouseLeave={() => activeKey !== key && onHighlightEdges(null)}
-                    onClick={() => toggleHighlight(key, edges)}
+                    onMouseEnter={() => !playing && onHighlightEdges(edges, meta)}
+                    onMouseLeave={() => !playing && activeKey !== key && onHighlightEdges(null, null)}
+                    onClick={() => toggleHighlight(key, edges, meta)}
                   >
                     <span className="badge amber" style={{ marginRight: 6 }}>Bước #{b.index}</span>
                     Qua <b>{name(b.via)}</b>: thay vì {name(b.from)} → {name(b.via)} → {name(b.to)},{' '}

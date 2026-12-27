@@ -47,6 +47,8 @@ interface Props {
   selected: string | null
   selectedArrow: Arrow | null
   highlightedEdges?: EdgeRef[] | null
+  egoMemberId?: string | null
+  activeStepBanner?: string | null
   onSelectMember: (id: string | null) => void
   onSelectArrow: (a: Arrow) => void
   positions: Record<string, P>
@@ -62,6 +64,8 @@ export default function DebtGraph({
   selected,
   selectedArrow,
   highlightedEdges,
+  egoMemberId,
+  activeStepBanner,
   onSelectMember,
   onSelectArrow,
   positions,
@@ -124,12 +128,16 @@ export default function DebtGraph({
   }
 
   return (
-    <svg
-      ref={svg}
-      className="graph"
-      viewBox={`${view.x} ${view.y} ${vw} ${vh}`}
-      role="img"
-      aria-label="Đồ thị nợ"
+    <div className="graph-wrap">
+      {activeStepBanner && (
+        <div className="step-banner" role="status">{activeStepBanner}</div>
+      )}
+      <svg
+        ref={svg}
+        className="graph"
+        viewBox={`${view.x} ${view.y} ${vw} ${vh}`}
+        role="img"
+        aria-label="Đồ thị nợ"
       onWheel={(e) => {
         e.preventDefault()
         zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15)
@@ -221,7 +229,8 @@ export default function DebtGraph({
       {laid.map((item) => {
         const { arrow: a, index: i, s, c, t } = item
         const { stroke, marker } = edgeColor(a)
-        const isSel = isSameArrow(a, selectedArrow) || isEdgeHighlighted(a)
+        const isHighlighted = isEdgeHighlighted(a)
+        const isSel = isSameArrow(a, selectedArrow) || isHighlighted
         return (
           <g
             key={`line-${a.from}-${a.to}-${i}-${a.entries[0]?.txId ?? ''}`}
@@ -237,6 +246,15 @@ export default function DebtGraph({
               strokeWidth={(isSel ? 2.4 : 1.5) + 2.8 * (a.amount / max)}
               markerEnd={marker}
             />
+            {isHighlighted && (
+              <path
+                className="edge-flow"
+                d={`M${s.x},${s.y} Q${c.x},${c.y} ${t.x},${t.y}`}
+                fill="none"
+                stroke="var(--amber)"
+                strokeWidth={3.2 + 2.2 * (a.amount / max)}
+              />
+            )}
           </g>
         )
       })}
@@ -280,6 +298,7 @@ export default function DebtGraph({
             arrows.some((a) => (a.from === selected && a.to === m.id) || (a.to === selected && a.from === m.id))
         const nm = m.name.length > 12 ? m.name.slice(0, 11) + '…' : m.name
         const isMe = selected === m.id
+        const isEgoCenter = egoMemberId === m.id
         return (
           <g
             key={m.id}
@@ -298,11 +317,20 @@ export default function DebtGraph({
               if (d && !d.moved) onSelectMember(selected === m.id ? null : m.id)
             }}
           >
+            {isEgoCenter && (
+              <circle
+                r={R + 6}
+                fill="none"
+                stroke="var(--green)"
+                strokeWidth={2}
+                strokeDasharray="4 3"
+              />
+            )}
             <circle
               r={R}
               fill={col.bg}
-              stroke={isMe ? 'var(--green)' : col.border}
-              strokeWidth={isMe ? 3.5 : 1.5}
+              stroke={isMe || isEgoCenter ? 'var(--green)' : col.border}
+              strokeWidth={isMe || isEgoCenter ? 3.5 : 1.5}
             />
             <text textAnchor="middle" y={5} fontSize={13} fontWeight={700} fill={col.fg}>
               {getInitials(m.name)}
@@ -325,5 +353,6 @@ export default function DebtGraph({
         )
       })}
     </svg>
+    </div>
   )
 }

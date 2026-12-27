@@ -1,6 +1,8 @@
 # Tóm tắt cập nhật CircularDebt
 
 ## Tính năng mới
+- **Thẻ đòi nợ cá nhân kèm VietQR động (`paymentCardPng.ts`, `VietQrCard`):** xuất ảnh PNG riêng cho từng mũi tên nợ (liệt kê các khoản cấu thành + mã VietQR điền sẵn số tiền & nội dung CK trên nền trắng dễ quét) để gửi thẳng Zalo/Messenger; kèm nút chép nhanh 1 chạm `Chép STK` / `Chép số tiền` / `Chép nội dung`.
+- **Đồ thị nâng cao & Cắt vòng nợ (`nettingActions.ts`, `DebtGraph`, `NettingPanel`, `Overview`):** thêm chế độ **`Soi mình`** (lọc mạng lưới hình sao xoay quanh `Tôi`), **`Phát từng bước`** chạy animation dọc các vòng nợ & bước bắc cầu, nút **`Chốt xóa vòng 0đ`** triệt tiêu vòng nợ mà không làm đổi số dư ròng, và nút **`Tất toán nhiều khoản`** chốt hàng loạt.
 - **VietQR động thuần client (`vietqr.ts`, `VietQrCard`):** tự giải mã EMVCo từ ảnh QR thành viên đã tải hoặc nhập tay Ngân hàng & STK, tự điền đúng số tiền & nội dung chuyển khoản (cập nhật live khi gõ số tiền trả 1 phần), kèm nút gạt `VietQR động / Ảnh QR gốc`.
 - **Chia bill theo món (`itemized.ts`, `TxForm`):** nhập từng món + chọn chip người ăn, thêm `VAT / Phí ship (+)` và `Giảm giá / Voucher (−)`, hỗ trợ gạt `Phí/giảm theo tỷ lệ món | Chia đều`, lưu cột `itemized` (JSONB) để xem & sửa lại nguyên vẹn.
 - **Nhập nhanh 1 dòng (`quickParse.ts`) & Nhân bản (`History`):** gõ câu tự nhiên (`"An trả lẩu 450k cho An Bình Chi"`, `"lẩu 300k trừ Minh"`) để điền nhanh hoặc lưu ngay; thêm nút `Nhân bản` ở Lịch sử tạo giao dịch mới với ngày hôm nay.
