@@ -22,6 +22,8 @@ export interface TxItemized {
   extraFee: number
   discount: number
   extraMode: ExtraSplitMode
+  extraFeeInput?: string
+  discountInput?: string
 }
 
 export interface Category {

@@ -22,29 +22,84 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function findMembersInText(
-  textOrig: string,
-  textNorm: string,
-  members: Member[]
-): { member: Member; index: number; len: number }[] {
-  const sorted = [...members].sort((a, b) => norm(b.name).length - norm(a.name).length)
-  const hits: { member: Member; index: number; len: number }[] = []
+interface MemberAlias {
+  member: Member
+  aliasNorm: string
+  aliasOrig: string
+}
+
+function buildMemberAliases(members: Member[]): MemberAlias[] {
+  const fullList: MemberAlias[] = []
+  const twoWordCounts = new Map<string, number>()
+  const oneWordCounts = new Map<string, number>()
+
+  for (const m of members) {
+    const wordsOrig = m.name.trim().split(/\s+/).filter(Boolean)
+    const wordsNorm = wordsOrig.map(norm).filter(Boolean)
+    if (wordsNorm.length === 0) continue
+
+    fullList.push({
+      member: m,
+      aliasNorm: wordsNorm.join(' '),
+      aliasOrig: wordsOrig.join(' '),
+    })
+
+    if (wordsNorm.length >= 3) {
+      const two = wordsNorm.slice(-2).join(' ')
+      twoWordCounts.set(two, (twoWordCounts.get(two) ?? 0) + 1)
+    }
+    if (wordsNorm.length >= 2) {
+      const one = wordsNorm[wordsNorm.length - 1]
+      oneWordCounts.set(one, (oneWordCounts.get(one) ?? 0) + 1)
+    }
+  }
+
+  const aliases: MemberAlias[] = [...fullList]
+  for (const m of members) {
+    const wordsOrig = m.name.trim().split(/\s+/).filter(Boolean)
+    const wordsNorm = wordsOrig.map(norm).filter(Boolean)
+    if (wordsNorm.length >= 3) {
+      const two = wordsNorm.slice(-2).join(' ')
+      if (twoWordCounts.get(two) === 1) {
+        aliases.push({ member: m, aliasNorm: two, aliasOrig: wordsOrig.slice(-2).join(' ') })
+      }
+    }
+    if (wordsNorm.length >= 2) {
+      const one = wordsNorm[wordsNorm.length - 1]
+      if (oneWordCounts.get(one) === 1) {
+        aliases.push({ member: m, aliasNorm: one, aliasOrig: wordsOrig[wordsOrig.length - 1] })
+      }
+    }
+  }
+
+  // Sort longest alias first so full names / 2-word aliases take priority over 1-word aliases
+  return aliases.sort((a, b) => b.aliasNorm.length - a.aliasNorm.length)
+}
+
+interface MemberHit {
+  member: Member
+  index: number
+  len: number
+  matchedText: string
+}
+
+function findMembersInText(textOrig: string, textNorm: string, members: Member[]): MemberHit[] {
+  const aliases = buildMemberAliases(members)
+  const hits: MemberHit[] = []
   const used = new Array<boolean>(textNorm.length).fill(false)
 
-  for (const m of sorted) {
-    const nm = norm(m.name)
-    if (!nm) continue
-    // Match accented name first when the member name itself contains diacritics or distinct Vietnamese vowels (e.g. An vs Ăn)
-    const re = new RegExp(`(^|[^a-z0-9])${escapeRegExp(nm)}(?=$|[^a-z0-9])`, 'g')
+  for (const al of aliases) {
+    if (!al.aliasNorm) continue
+    const re = new RegExp(`(^|[^a-z0-9])${escapeRegExp(al.aliasNorm)}(?=$|[^a-z0-9])`, 'g')
     let match: RegExpExecArray | null
     while ((match = re.exec(textNorm)) !== null) {
       const start = match.index + match[1].length
-      const end = start + nm.length
-      // Guard against false positive like "Ăn" matching "An" when original token has different base letter/diacritic in 1-word names
+      const end = start + al.aliasNorm.length
+      // Guard against false positive like "Ăn" matching "An" when original token has different Vietnamese vowel
       const origSlice = textOrig.slice(start, end)
-      if (origSlice.length === m.name.trim().length && origSlice.toLowerCase() !== m.name.trim().toLowerCase()) {
+      if (origSlice.length === al.aliasOrig.length && origSlice.toLowerCase() !== al.aliasOrig.toLowerCase()) {
         const hasAccentMismatch =
-          /[ăâđêôơư]/i.test(origSlice) && !/[ăâđêôơư]/i.test(m.name)
+          /[ăâđêôơư]/i.test(origSlice) && !/[ăâđêôơư]/i.test(al.aliasOrig)
         if (hasAccentMismatch) continue
       }
       let overlap = false
@@ -53,7 +108,12 @@ function findMembersInText(
       }
       if (!overlap) {
         for (let i = start; i < end; i++) used[i] = true
-        hits.push({ member: m, index: start, len: nm.length })
+        hits.push({
+          member: al.member,
+          index: start,
+          len: al.aliasNorm.length,
+          matchedText: origSlice || al.aliasOrig,
+        })
       }
     }
   }
@@ -93,7 +153,6 @@ export function parseQuickTx(
   let amtMatch: RegExpExecArray | null
   while ((amtMatch = amtRe.exec(textNorm)) !== null) {
     const cand = amtMatch[1].trim()
-    // Avoid matching standalone small 1-2 digit numbers unless they have a unit (k/tr/...) or >= 1000
     const parsed = parseVnd(cand)
     if (parsed !== null && (parsed >= 1000 || /[a-z]/i.test(cand))) {
       amount = parsed
@@ -110,7 +169,7 @@ export function parseQuickTx(
     kind = 'loan'
   }
 
-  // 3. Detect member mentions
+  // 3. Detect member mentions (full name, unique 2-word suffix, or unique given name)
   const hits = findMembersInText(trimmed, textNorm, members)
   let payerId = defaultPayer
   let otherId = ''
@@ -136,14 +195,12 @@ export function parseQuickTx(
     const choMatch = /\bcho\b/.exec(textNorm)
     const muonIdx = muonMatch ? muonMatch.index : -1
     if (choMatch && muonIdx > choMatch.index) {
-      // "A cho B muon" or "cho B muon"
       const beforeCho = hits.filter((h) => h.index < choMatch.index)
       const between = hits.filter((h) => h.index > choMatch.index && h.index < muonIdx)
       if (beforeCho.length > 0) payerId = beforeCho[0].member.id
       if (between.length > 0) otherId = between[0].member.id
       else if (hits.length > 0 && hits[0].member.id !== payerId) otherId = hits[0].member.id
     } else if (muonIdx >= 0) {
-      // "B muon A" or "B muon"
       const before = hits.filter((h) => h.index < muonIdx)
       const after = hits.filter((h) => h.index > muonIdx)
       if (before.length > 0 && after.length > 0) {
@@ -158,14 +215,11 @@ export function parseQuickTx(
       }
     }
   } else {
-    // expense
     const payVerb = /\b(tra|chi|mua|thanh toan|ung)\b/.exec(textNorm)
     const exclKw = /\b(tru|khong tinh|ko tinh|bo)\b/.exec(textNorm)
     const inclKw = /\b(cho|cung|gom|chia)\b/.exec(textNorm)
 
-    const payerHit = payVerb
-      ? hits.find((h) => h.index < payVerb.index)
-      : undefined
+    const payerHit = payVerb ? hits.find((h) => h.index < payVerb.index) : undefined
     if (payerHit) payerId = payerHit.member.id
 
     if (exclKw) {
@@ -207,15 +261,14 @@ export function parseQuickTx(
       note = (note.slice(0, idx) + ' ' + note.slice(idx + amtMatchStr.length)).trim()
     }
   }
+  for (const h of hits) {
+    const re = new RegExp(`(^|\\s)${escapeRegExp(h.matchedText)}(?=$|\\s)`, 'gi')
+    note = note.replace(re, ' ')
+  }
   note = note
     .replace(/(^|\s)(trả nợ|ck trả|cho|mượn|vay|trả|chi|mua|thanh toán|ứng|trừ|không tính|ko tính|cùng|gồm|chia)(?=$|\s)/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  for (const h of hits) {
-    const re = new RegExp(`(^|\\s)${escapeRegExp(h.member.name)}(?=$|\\s)`, 'gi')
-    note = note.replace(re, ' ')
-  }
-  note = note.replace(/\s+/g, ' ').trim()
 
   // 6. Readiness check
   let ready = true

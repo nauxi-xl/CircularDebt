@@ -2,7 +2,7 @@ import { ArrowLeftRight, Check, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { addCategory, saveTx } from '../api'
 import { pairDebtInfo } from '../lib/debts'
-import { computeItemizedShares } from '../lib/itemized'
+import { computeItemizedShares, parseFeeOrDiscount } from '../lib/itemized'
 import { formatVnd, formatVndInput, parseVnd } from '../lib/money'
 import { parseQuickTx } from '../lib/quickParse'
 import { splitEqual, splitWeighted } from '../lib/split'
@@ -92,10 +92,12 @@ export default function TxForm({
       : [{ id: uid(), name: '', amountStr: '', memberIds: ids }]
   )
   const [extraFeeStr, setExtraFeeStr] = useState(
-    initialItemized && initialItemized.extraFee > 0 ? formatVndInput(String(initialItemized.extraFee)) : ''
+    initialItemized?.extraFeeInput ??
+      (initialItemized && initialItemized.extraFee > 0 ? formatVndInput(String(initialItemized.extraFee)) : '')
   )
   const [discountStr, setDiscountStr] = useState(
-    initialItemized && initialItemized.discount > 0 ? formatVndInput(String(initialItemized.discount)) : ''
+    initialItemized?.discountInput ??
+      (initialItemized && initialItemized.discount > 0 ? formatVndInput(String(initialItemized.discount)) : '')
   )
   const [extraMode, setExtraMode] = useState<ExtraSplitMode>(initialItemized?.extraMode ?? 'proportional')
   const [isNettingSettlement, setIsNettingSettlement] = useState(
@@ -110,6 +112,18 @@ export default function TxForm({
     setAllowOverpay(false)
   }, [kind, payer, other, amount, date, cat, newCat, part, mode, amts, ratios, items, extraFeeStr, discountStr, extraMode])
 
+  const itemSubtotal = useMemo(
+    () =>
+      items.reduce((sum, it) => {
+        const amt = parseVnd(it.amountStr) ?? 0
+        return amt > 0 && it.memberIds.length > 0 ? sum + amt : sum
+      }, 0),
+    [items]
+  )
+
+  const extraParsed = useMemo(() => parseFeeOrDiscount(extraFeeStr, itemSubtotal, 200), [extraFeeStr, itemSubtotal])
+  const discountParsed = useMemo(() => parseFeeOrDiscount(discountStr, itemSubtotal, 100), [discountStr, itemSubtotal])
+
   const itemizedPayload = useMemo<TxItemized>(() => ({
     items: items.map((it) => ({
       id: it.id,
@@ -117,10 +131,12 @@ export default function TxForm({
       amount: parseVnd(it.amountStr) ?? 0,
       memberIds: it.memberIds,
     })),
-    extraFee: parseVnd(extraFeeStr) ?? 0,
-    discount: parseVnd(discountStr) ?? 0,
+    extraFee: extraParsed.amount,
+    discount: discountParsed.amount,
     extraMode,
-  }), [items, extraFeeStr, discountStr, extraMode])
+    extraFeeInput: extraFeeStr.trim() || undefined,
+    discountInput: discountStr.trim() || undefined,
+  }), [items, extraParsed.amount, discountParsed.amount, extraMode, extraFeeStr, discountStr])
 
   const itemizedRes = useMemo(
     () => computeItemizedShares(itemizedPayload, payer),
@@ -168,6 +184,8 @@ export default function TxForm({
     let savedItemized: TxItemized | null = null
     if (kind === 'expense') {
       if (mode === 'itemized') {
+        if (extraParsed.invalid) return setErr('VAT / Phí ship không hợp lệ (VD: 25k hoặc 8%).')
+        if (discountParsed.invalid) return setErr('Giảm giá / Voucher không hợp lệ (VD: 30k hoặc 10%).')
         if (itemizedRes.error) return setErr(itemizedRes.error)
         shares = itemizedRes.shares
         savedItemized = {
@@ -279,12 +297,14 @@ export default function TxForm({
       setOther(quickDraft.otherId)
     } else {
       setPart(quickDraft.participantIds)
-      if (mode === 'itemized') setMode('equal')
+      setMode('equal')
     }
     if (quickDraft.amount !== null) setAmount(formatVndInput(String(quickDraft.amount)))
-    if (quickDraft.categoryId) setCat(quickDraft.categoryId)
-    if (quickDraft.note) setNote(quickDraft.note)
+    setCat(quickDraft.categoryId || '')
+    setNote(quickDraft.note)
     setQuickInput('')
+    onToast('Đã điền vào form bên dưới.')
+    setTimeout(() => amtRef.current?.focus(), 30)
   }
 
   async function saveQuickDirectly() {
@@ -336,6 +356,12 @@ export default function TxForm({
             id="quick-tx"
             value={quickInput}
             onChange={(e) => setQuickInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && quickDraft) {
+                e.preventDefault()
+                applyQuickDraft()
+              }
+            }}
             placeholder="VD: An trả lẩu 450k cho An Bình Chi · hoặc cafe 120k trừ Minh"
           />
           {quickDraft && (
@@ -655,20 +681,40 @@ export default function TxForm({
                   <input
                     id="extra-fee"
                     inputMode="text"
-                    placeholder="0 hoặc 25k"
+                    placeholder="0, 25k hoặc 8%"
                     value={extraFeeStr}
-                    onChange={(e) => setExtraFeeStr(formatVndInput(e.target.value))}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setExtraFeeStr(v.includes('%') ? v : formatVndInput(v))
+                    }}
                   />
+                  {extraParsed.invalid ? (
+                    <div className="err">Nhập số tiền hoặc % (0–200%)</div>
+                  ) : extraFeeStr.trim() && extraParsed.amount > 0 ? (
+                    <div className="pos" style={{ fontSize: 12 }}>
+                      = +{formatVnd(extraParsed.amount)}{extraParsed.percent !== undefined ? ` (${extraParsed.percent}%)` : ''}
+                    </div>
+                  ) : null}
                 </div>
                 <div className="field" style={{ marginBottom: 0 }}>
                   <label htmlFor="disc-fee">Giảm giá / Voucher (−)</label>
                   <input
                     id="disc-fee"
                     inputMode="text"
-                    placeholder="0 hoặc 30k"
+                    placeholder="0, 30k hoặc 10%"
                     value={discountStr}
-                    onChange={(e) => setDiscountStr(formatVndInput(e.target.value))}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setDiscountStr(v.includes('%') ? v : formatVndInput(v))
+                    }}
                   />
+                  {discountParsed.invalid ? (
+                    <div className="err">Nhập số tiền hoặc % (0–100%)</div>
+                  ) : discountStr.trim() && discountParsed.amount > 0 ? (
+                    <div className="pos" style={{ fontSize: 12 }}>
+                      = −{formatVnd(discountParsed.amount)}{discountParsed.percent !== undefined ? ` (${discountParsed.percent}%)` : ''}
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
@@ -694,9 +740,26 @@ export default function TxForm({
                   <span>Tổng bill ({formatVnd(itemizedRes.subtotal)} món):</span>
                   <b className={itemizedRes.total > 0 ? 'pos' : 'err'}>{formatVnd(itemizedRes.total)}</b>
                 </div>
-                {itemizedRes.shares.length > 0 && (
-                  <div className="muted" style={{ marginTop: 4 }}>
-                    {itemizedRes.shares.map((s) => `${name(s.memberId)}: ${formatVnd(s.amount)}`).join(' · ')}
+                {itemizedRes.breakdown.length > 0 && (
+                  <div style={{ display: 'grid', gap: 3, marginTop: 6 }}>
+                    {itemizedRes.breakdown.map((b) => (
+                      <div key={b.memberId} className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+                        <span>{name(b.memberId)}</span>
+                        <span className="muted">
+                          {formatVnd(b.itemSubtotal)}
+                          {b.adjustment !== 0 && (
+                            <> {b.adjustment > 0 ? '+' : '−'} {formatVnd(Math.abs(b.adjustment))}</>
+                          )}
+                          {' = '}
+                          <b style={{ color: 'var(--ink)' }}>{formatVnd(b.finalAmount)}</b>
+                        </span>
+                      </div>
+                    ))}
+                    {(extraParsed.amount > 0 || discountParsed.amount > 0) && itemizedRes.allSubtotalsEqual && (
+                      <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                        Tiền món của mọi người đang bằng nhau nên 2 cách chia cho kết quả giống nhau.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
