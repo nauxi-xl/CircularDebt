@@ -213,8 +213,9 @@ export default function DebtDetail({
                 return (
                   <div
                     key={`${a.from}-${a.to}-${idx}`}
-                    className="card row"
-                    style={{ justifyContent: 'space-between', marginBottom: 6 }}
+                    className="card row clickable"
+                    style={{ justifyContent: 'space-between', marginBottom: 6, cursor: onSelectArrow ? 'pointer' : undefined }}
+                    onClick={() => onSelectArrow?.(a)}
                   >
                     <div>
                       <span className={isOut ? 'badge red' : 'badge green'} style={{ marginRight: 6 }}>
@@ -224,13 +225,12 @@ export default function DebtDetail({
                     </div>
                     <div className="row">
                       <b className={isOut ? 'neg' : 'pos'}>{formatVnd(a.amount)}</b>
-                      {onSelectArrow && (
-                        <button type="button" className="btn sm" onClick={() => onSelectArrow(a)}>
-                          Chi tiết
-                        </button>
-                      )}
                       {isOut && onSettle && !readOnly && (
-                        <button type="button" className="btn sm primary" onClick={() => onSettle(a)}>
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          onClick={(e) => { e.stopPropagation(); onSettle(a) }}
+                        >
                           Đã trả
                         </button>
                       )}

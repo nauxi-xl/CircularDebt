@@ -1,12 +1,35 @@
 import { createClient, type RealtimeChannel } from '@supabase/supabase-js'
-import { hashSecret } from './lib/storage'
+import { clearSessionPin, hashSecret, loadSessionPin } from './lib/storage'
 import type { GroupData, Tx } from './types'
 
 const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)
 
-async function rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {
+let pinRequiredHandler: ((secret: string, message: string) => void) | null = null
+
+export function setPinRequiredHandler(fn: ((secret: string, message: string) => void) | null): void {
+  pinRequiredHandler = fn
+}
+
+async function rpc<T>(fn: string, args: Record<string, unknown>, secretForPin?: string): Promise<T> {
   const { data, error } = await supabase.rpc(fn, args)
-  if (error) throw new Error(error.code === '23505' ? 'Tên này đã tồn tại.' : error.message)
+  if (error) {
+    if (error.code === '23505') {
+      const msg = error.message.includes('secret')
+        ? 'Mã nhóm này đã được sử dụng, hãy chọn mã khác.'
+        : 'Tên này đã tồn tại.'
+      throw new Error(msg)
+    }
+    const pinPrefix = /^(PIN_REQUIRED|PIN_INVALID):\s*/.exec(error.message)
+    if (pinPrefix) {
+      const clean = error.message.slice(pinPrefix[0].length)
+      if (secretForPin) {
+        clearSessionPin(secretForPin)
+        pinRequiredHandler?.(secretForPin, clean)
+      }
+      throw new Error(clean)
+    }
+    throw new Error(error.message)
+  }
   return data as T
 }
 
@@ -34,16 +57,62 @@ export function subscribeGroupChanges(viewOrEditKey: string, onChange: () => voi
 }
 
 async function mutate<T>(secret: string, fn: string, args: Record<string, unknown>, viewSecret?: string): Promise<T> {
-  const res = await rpc<T>(fn, args)
+  const finalArgs = 'p_pin' in args ? args : { ...args, p_pin: loadSessionPin(secret) }
+  const res = await rpc<T>(fn, finalArgs, secret)
   notifyGroup(secret)
   if (viewSecret) notifyGroup(viewSecret)
   return res
 }
 
-export const createGroup = (name: string) => rpc<string>('create_group', { p_name: name })
+export interface ResolveGroupResult {
+  found: boolean
+  readOnly?: boolean
+  secret?: string
+  name?: string
+}
+
+export const createGroup = (name: string, customCode?: string) =>
+  rpc<string>('create_group', { p_name: name, p_custom_code: customCode?.trim() || null })
+
+export const resolveGroupCode = (code: string) =>
+  rpc<ResolveGroupResult>('resolve_group_code', { p_code: code })
+
 export const fetchGroup = (secret: string) => rpc<GroupData | null>('get_group', { p_secret: secret })
 export const fetchGroupReadonly = (viewSecret: string) =>
   rpc<GroupData | null>('get_group_readonly', { p_view_secret: viewSecret })
+
+export const verifyGroupPin = (secret: string, pin: string) =>
+  rpc<boolean>('verify_group_pin', { p_secret: secret, p_pin: pin })
+
+export const setGroupPin = (
+  secret: string,
+  newPin: string | null,
+  currentPin?: string | null,
+  viewSecret?: string
+) =>
+  mutate<void>(
+    secret,
+    'set_group_pin',
+    {
+      p_secret: secret,
+      p_new_pin: newPin,
+      p_current_pin: currentPin ?? loadSessionPin(secret),
+    },
+    viewSecret
+  )
+
+export const rotateGroupSecret = (
+  secret: string,
+  target: 'edit' | 'view',
+  customCode?: string | null,
+  viewSecret?: string
+) =>
+  mutate<string>(
+    secret,
+    'rotate_group_secret',
+    { p_secret: secret, p_target: target, p_custom_code: customCode?.trim() || null },
+    viewSecret
+  )
 
 export const renameGroup = (secret: string, name: string, viewSecret?: string) =>
   mutate<void>(secret, 'rename_group', { p_secret: secret, p_name: name }, viewSecret)

@@ -2,20 +2,28 @@
 -- Tables are locked; the browser only calls the RPC functions at the bottom.
 
 create schema if not exists app_private;
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
 
 create table if not exists public.groups (
   id uuid primary key default gen_random_uuid(),
   secret text not null unique,
   view_secret text unique,
   name text not null check (length(trim(name)) > 0),
+  pin_hash text,
+  pin_version int not null default 0,
   created_at timestamptz not null default now()
 );
 alter table public.groups add column if not exists view_secret text;
+alter table public.groups add column if not exists pin_hash text;
+alter table public.groups add column if not exists pin_version int not null default 0;
 update public.groups
 set view_secret = replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')
 where view_secret is null;
 alter table public.groups alter column view_secret set not null;
 create unique index if not exists groups_view_secret_uq on public.groups (view_secret);
+create unique index if not exists groups_secret_lower_uq on public.groups (lower(secret));
+create unique index if not exists groups_view_secret_lower_uq on public.groups (lower(view_secret));
 
 create table if not exists public.members (
   id uuid primary key default gen_random_uuid(),
@@ -75,24 +83,133 @@ alter table public.shares enable row level security;
 revoke all on public.groups, public.members, public.categories, public.transactions, public.shares from anon, authenticated;
 revoke all on schema app_private from anon, authenticated;
 
--- Resolve an edit secret to a group id or fail.
-create or replace function app_private.gid(p_secret text) returns uuid
-language plpgsql security definer set search_path = '' as $$
-declare g uuid;
+-- Validate custom group code: 4-32 chars, lowercase a-z0-9-, no leading/trailing '-', no '--'.
+create or replace function app_private.validate_custom_code(p_code text) returns text
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  c text := lower(trim(coalesce(p_code, '')));
 begin
-  select id into g from public.groups where secret = p_secret;
-  if g is null then raise exception 'Không tìm thấy nhóm hoặc bạn không có quyền chỉnh sửa'; end if;
+  if length(c) < 4 or length(c) > 32 then
+    raise exception 'Mã nhóm phải từ 4 đến 32 ký tự';
+  end if;
+  if c !~ '^[a-z0-9]+(-[a-z0-9]+)*$' then
+    raise exception 'Mã nhóm chỉ gồm chữ thường không dấu (a-z), số (0-9) và dấu gạch nối (-), không bắt đầu/kết thúc bằng - hoặc có --';
+  end if;
+  return c;
+end $$;
+
+-- Check whether a code (or its 8-char Base32 dash/no-dash form) is already in use.
+create or replace function app_private.code_in_use(p_code text, p_exclude_group uuid default null) returns boolean
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  q text := lower(trim(coalesce(p_code, '')));
+  q_nodash text := replace(q, '-', '');
+  q_hyphen8 text := case when length(q_nodash) = 8 then substr(q_nodash, 1, 4) || '-' || substr(q_nodash, 5, 4) else null end;
+begin
+  if q = '' then return false; end if;
+  return exists (
+    select 1 from public.groups g
+    where (p_exclude_group is null or g.id <> p_exclude_group)
+      and (
+        lower(g.secret) = q
+        or lower(g.view_secret) = q
+        or (q_hyphen8 is not null and (
+          lower(g.secret) = q_hyphen8
+          or lower(g.secret) = q_nodash
+          or lower(g.view_secret) = q_hyphen8
+          or lower(g.view_secret) = q_nodash
+        ))
+      )
+  );
+end $$;
+
+-- Generate an unambiguous 8-char Base32 code formatted as xxxx-xxxx (excludes 0/O/1/I).
+create or replace function app_private.generate_short_code() returns text
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  alphabet constant text := 'abcdefghjklmnpqrstuvwxyz23456789';
+  raw bytea;
+  code text;
+  i int;
+begin
+  loop
+    raw := gen_random_bytes(8);
+    code := '';
+    for i in 0..7 loop
+      if i = 4 then code := code || '-'; end if;
+      code := code || substr(alphabet, (get_byte(raw, i) % 32) + 1, 1);
+    end loop;
+    exit when not app_private.code_in_use(code);
+  end loop;
+  return code;
+end $$;
+
+-- Resolve edit secret (case-insensitive; supports optional dash removal for 8-char Base32).
+create or replace function app_private.find_group_by_secret(p_secret text) returns public.groups
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  q text := lower(trim(coalesce(p_secret, '')));
+  q_nodash text := replace(q, '-', '');
+  q_hyphen8 text := case when length(q_nodash) = 8 then substr(q_nodash, 1, 4) || '-' || substr(q_nodash, 5, 4) else null end;
+  g public.groups;
+begin
+  if q = '' then return g; end if;
+  select * into g from public.groups
+  where lower(secret) = q
+     or (q_hyphen8 is not null and (lower(secret) = q_hyphen8 or lower(secret) = q_nodash))
+  limit 1;
   return g;
 end $$;
 
--- Shared serializer for both edit and read-only group fetches.
+-- Resolve view secret (case-insensitive; supports optional dash removal for 8-char Base32).
+create or replace function app_private.find_group_by_view_secret(p_view_secret text) returns public.groups
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  q text := lower(trim(coalesce(p_view_secret, '')));
+  q_nodash text := replace(q, '-', '');
+  q_hyphen8 text := case when length(q_nodash) = 8 then substr(q_nodash, 1, 4) || '-' || substr(q_nodash, 5, 4) else null end;
+  g public.groups;
+begin
+  if q = '' then return g; end if;
+  select * into g from public.groups
+  where lower(view_secret) = q
+     or (q_hyphen8 is not null and (lower(view_secret) = q_hyphen8 or lower(view_secret) = q_nodash))
+  limit 1;
+  return g;
+end $$;
+
+-- Enforce edit secret + optional group PIN on all write RPCs.
+create or replace function app_private.require_write(p_secret text, p_pin text default null) returns uuid
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  g public.groups := app_private.find_group_by_secret(p_secret);
+  pin_clean text := trim(coalesce(p_pin, ''));
+begin
+  if g.id is null then
+    raise exception 'Không tìm thấy nhóm hoặc bạn không có quyền chỉnh sửa';
+  end if;
+  if g.pin_hash is not null then
+    if length(pin_clean) = 0 then
+      raise exception 'PIN_REQUIRED: Nhóm đang bật mã PIN bảo vệ chỉnh sửa.';
+    end if;
+    if crypt(pin_clean, g.pin_hash) <> g.pin_hash then
+      raise exception 'PIN_INVALID: Mã PIN không đúng.';
+    end if;
+  end if;
+  return g.id;
+end $$;
+
+-- Shared serializer for both edit and read-only group fetches. Never exposes pin_hash or edit secret in readOnly mode.
 create or replace function app_private.serialize_group(g public.groups, p_read_only boolean) returns jsonb
-language plpgsql security definer set search_path = '' as $$
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 begin
   return jsonb_build_object(
     'name', g.name,
+    'code', case when p_read_only then g.view_secret else g.secret end,
     'viewSecret', g.view_secret,
     'readOnly', p_read_only,
+    'hasPin', (g.pin_hash is not null),
+    'pinVersion', g.pin_version,
     'members', coalesce((select jsonb_agg(jsonb_build_object(
         'id', id, 'name', name, 'qrImage', qr_image, 'qrPayload', qr_payload
       ) order by name) from public.members where group_id = g.id), '[]'),
@@ -114,52 +231,173 @@ begin
   );
 end $$;
 
-create or replace function public.create_group(p_name text) returns text
-language plpgsql security definer set search_path = '' as $$
+-- Drop old single-signature overloads so clients cannot bypass p_pin checks.
+drop function if exists public.create_group(text);
+drop function if exists public.rename_group(text, text);
+drop function if exists public.add_member(text, text);
+drop function if exists public.rename_member(text, uuid, text);
+drop function if exists public.update_member_bank(text, uuid, text, text, text);
+drop function if exists public.update_member_qr(text, uuid, text);
+drop function if exists public.update_member_qr(text, uuid, text, text);
+drop function if exists public.delete_member(text, uuid);
+drop function if exists public.add_category(text, text, uuid);
+drop function if exists public.rename_category(text, uuid, text, uuid);
+drop function if exists public.delete_category(text, uuid);
+drop function if exists public.save_transaction(text, jsonb);
+drop function if exists public.delete_transaction(text, uuid);
+drop function if exists public.restore_transaction(text, uuid);
+drop function if exists public.purge_transaction(text, uuid);
+drop function if exists public.import_group_json(text, jsonb, text);
+
+create or replace function public.create_group(p_name text, p_custom_code text default null) returns text
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare
   nm text := trim(coalesce(p_name, ''));
-  s text := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
-  vs text := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
+  custom_raw text := trim(coalesce(p_custom_code, ''));
+  s text;
+  vs text;
 begin
   if length(nm) < 1 or length(nm) > 100 then
     raise exception 'Tên nhóm phải từ 1 đến 100 ký tự';
   end if;
+  if custom_raw <> '' then
+    s := app_private.validate_custom_code(custom_raw);
+    if app_private.code_in_use(s) then
+      raise exception 'Mã nhóm này đã được sử dụng, hãy chọn mã khác';
+    end if;
+  else
+    s := app_private.generate_short_code();
+  end if;
+  loop
+    vs := app_private.generate_short_code();
+    exit when lower(vs) <> lower(s);
+  end loop;
   insert into public.groups(secret, view_secret, name) values (s, vs, nm);
   return s;
 end $$;
 
-create or replace function public.get_group(p_secret text) returns jsonb
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.resolve_group_code(p_code text) returns jsonb
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare g public.groups;
 begin
-  select * into g from public.groups where secret = p_secret;
+  g := app_private.find_group_by_secret(p_code);
+  if g.id is not null then
+    return jsonb_build_object('found', true, 'readOnly', false, 'secret', g.secret, 'name', g.name);
+  end if;
+  g := app_private.find_group_by_view_secret(p_code);
+  if g.id is not null then
+    return jsonb_build_object('found', true, 'readOnly', true, 'secret', g.view_secret, 'name', g.name);
+  end if;
+  return jsonb_build_object('found', false);
+end $$;
+
+create or replace function public.get_group(p_secret text) returns jsonb
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare g public.groups := app_private.find_group_by_secret(p_secret);
+begin
   if g.id is null then return null; end if;
   return app_private.serialize_group(g, false);
 end $$;
 
 create or replace function public.get_group_readonly(p_view_secret text) returns jsonb
-language plpgsql security definer set search_path = '' as $$
-declare g public.groups;
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare g public.groups := app_private.find_group_by_view_secret(p_view_secret);
 begin
-  select * into g from public.groups where view_secret = p_view_secret;
   if g.id is null then return null; end if;
   return app_private.serialize_group(g, true);
 end $$;
 
-create or replace function public.rename_group(p_secret text, p_name text) returns void
-language plpgsql security definer set search_path = '' as $$
-declare nm text := trim(coalesce(p_name, ''));
+create or replace function public.verify_group_pin(p_secret text, p_pin text) returns boolean
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  g public.groups := app_private.find_group_by_secret(p_secret);
+  pin_clean text := trim(coalesce(p_pin, ''));
+begin
+  if g.id is null then
+    raise exception 'Không tìm thấy nhóm hoặc bạn không có quyền chỉnh sửa';
+  end if;
+  if g.pin_hash is null then return true; end if;
+  if pin_clean = '' then return false; end if;
+  return crypt(pin_clean, g.pin_hash) = g.pin_hash;
+end $$;
+
+create or replace function public.set_group_pin(p_secret text, p_new_pin text, p_current_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  gid uuid := app_private.require_write(p_secret, p_current_pin);
+  np text := nullif(trim(coalesce(p_new_pin, '')), '');
+begin
+  if np is null then
+    update public.groups set pin_hash = null, pin_version = pin_version + 1 where id = gid;
+  else
+    if np !~ '^[0-9]{4,6}$' then
+      raise exception 'Mã PIN phải gồm 4 đến 6 chữ số';
+    end if;
+    update public.groups
+    set pin_hash = crypt(np, gen_salt('bf')), pin_version = pin_version + 1
+    where id = gid;
+  end if;
+end $$;
+
+create or replace function public.rotate_group_secret(
+  p_secret text,
+  p_target text,
+  p_custom_code text default null,
+  p_pin text default null
+) returns text
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  gid uuid := app_private.require_write(p_secret, p_pin);
+  custom_raw text := trim(coalesce(p_custom_code, ''));
+  new_code text;
+  cur_other text;
+begin
+  if p_target not in ('edit', 'view') then
+    raise exception 'Loại mã cần đổi không hợp lệ';
+  end if;
+
+  if p_target = 'edit' then
+    select view_secret into cur_other from public.groups where id = gid;
+    if custom_raw <> '' then
+      new_code := app_private.validate_custom_code(custom_raw);
+      if app_private.code_in_use(new_code, gid) or lower(new_code) = lower(cur_other) then
+        raise exception 'Mã nhóm này đã được sử dụng, hãy chọn mã khác';
+      end if;
+    else
+      loop
+        new_code := app_private.generate_short_code();
+        exit when lower(new_code) <> lower(cur_other);
+      end loop;
+    end if;
+    update public.groups set secret = new_code where id = gid;
+    return new_code;
+  else
+    select secret into cur_other from public.groups where id = gid;
+    loop
+      new_code := app_private.generate_short_code();
+      exit when lower(new_code) <> lower(cur_other);
+    end loop;
+    update public.groups set view_secret = new_code where id = gid;
+    return new_code;
+  end if;
+end $$;
+
+create or replace function public.rename_group(p_secret text, p_name text, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare
+  gid uuid := app_private.require_write(p_secret, p_pin);
+  nm text := trim(coalesce(p_name, ''));
 begin
   if length(nm) < 1 or length(nm) > 100 then
     raise exception 'Tên nhóm phải từ 1 đến 100 ký tự';
   end if;
-  update public.groups set name = nm where id = app_private.gid(p_secret);
+  update public.groups set name = nm where id = gid;
 end $$;
 
-create or replace function public.add_member(p_secret text, p_name text) returns void
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.add_member(p_secret text, p_name text, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare
-  g uuid := app_private.gid(p_secret);
+  g uuid := app_private.require_write(p_secret, p_pin);
   nm text := trim(coalesce(p_name, ''));
   cnt int;
 begin
@@ -173,10 +411,10 @@ begin
   insert into public.members(group_id, name) values (g, nm);
 end $$;
 
-create or replace function public.rename_member(p_secret text, p_id uuid, p_name text) returns void
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.rename_member(p_secret text, p_id uuid, p_name text, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare
-  g uuid := app_private.gid(p_secret);
+  g uuid := app_private.require_write(p_secret, p_pin);
   nm text := trim(coalesce(p_name, ''));
 begin
   if length(nm) < 1 or length(nm) > 60 then
@@ -186,11 +424,16 @@ begin
   if not found then raise exception 'Không tìm thấy thành viên'; end if;
 end $$;
 
-drop function if exists public.update_member_bank(text, uuid, text, text, text);
-drop function if exists public.update_member_qr(text, uuid, text);
-create or replace function public.update_member_qr(p_secret text, p_id uuid, p_qr_image text, p_qr_payload text default null) returns void
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.update_member_qr(
+  p_secret text,
+  p_id uuid,
+  p_qr_image text,
+  p_qr_payload text default null,
+  p_pin text default null
+) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare
+  g uuid := app_private.require_write(p_secret, p_pin);
   q text := nullif(trim(coalesce(p_qr_image, '')), '');
   pl text := nullif(trim(coalesce(p_qr_payload, '')), '');
 begin
@@ -202,12 +445,12 @@ begin
   end if;
   update public.members
   set qr_image = q, qr_payload = pl
-  where id = p_id and group_id = app_private.gid(p_secret);
+  where id = p_id and group_id = g;
 end $$;
 
-create or replace function public.delete_member(p_secret text, p_id uuid) returns void
-language plpgsql security definer set search_path = '' as $$
-declare g uuid := app_private.gid(p_secret);
+create or replace function public.delete_member(p_secret text, p_id uuid, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare g uuid := app_private.require_write(p_secret, p_pin);
 begin
   if exists (select 1 from public.transactions where group_id = g and payer_id = p_id)
      or exists (select 1 from public.shares s join public.transactions t on t.id = s.transaction_id where t.group_id = g and s.member_id = p_id) then
@@ -216,10 +459,10 @@ begin
   delete from public.members where id = p_id and group_id = g;
 end $$;
 
-create or replace function public.add_category(p_secret text, p_name text, p_parent uuid) returns uuid
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.add_category(p_secret text, p_name text, p_parent uuid, p_pin text default null) returns uuid
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare
-  g uuid := app_private.gid(p_secret);
+  g uuid := app_private.require_write(p_secret, p_pin);
   nm text := trim(coalesce(p_name, ''));
   nid uuid;
   cnt int;
@@ -238,10 +481,10 @@ begin
   return nid;
 end $$;
 
-create or replace function public.rename_category(p_secret text, p_id uuid, p_name text, p_parent uuid) returns void
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.rename_category(p_secret text, p_id uuid, p_name text, p_parent uuid, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare
-  g uuid := app_private.gid(p_secret);
+  g uuid := app_private.require_write(p_secret, p_pin);
   nm text := trim(coalesce(p_name, ''));
 begin
   if length(nm) < 1 or length(nm) > 60 then
@@ -258,9 +501,9 @@ begin
   update public.categories set name = nm, parent_id = p_parent where id = p_id and group_id = g;
 end $$;
 
-create or replace function public.delete_category(p_secret text, p_id uuid) returns void
-language plpgsql security definer set search_path = '' as $$
-declare g uuid := app_private.gid(p_secret);
+create or replace function public.delete_category(p_secret text, p_id uuid, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare g uuid := app_private.require_write(p_secret, p_pin);
 begin
   if exists (select 1 from public.transactions where group_id = g and category_id = p_id)
      or exists (select 1 from public.categories where group_id = g and parent_id = p_id) then
@@ -270,10 +513,10 @@ begin
 end $$;
 
 -- p_tx: {id?, kind, payerId, amount, categoryId, note, date, isNettingSettlement?, updatedByName?, shares:[{memberId, amount}]}
-create or replace function public.save_transaction(p_secret text, p_tx jsonb) returns void
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.save_transaction(p_secret text, p_tx jsonb, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare
-  g uuid := app_private.gid(p_secret);
+  g uuid := app_private.require_write(p_secret, p_pin);
   tid uuid := nullif(p_tx->>'id', '')::uuid;
   amt bigint := (p_tx->>'amount')::bigint;
   payer uuid := (p_tx->>'payerId')::uuid;
@@ -333,31 +576,34 @@ begin
   select tid, (s->>'memberId')::uuid, (s->>'amount')::bigint from jsonb_array_elements(p_tx->'shares') s;
 end $$;
 
-create or replace function public.delete_transaction(p_secret text, p_id uuid) returns void
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.delete_transaction(p_secret text, p_id uuid, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare g uuid := app_private.require_write(p_secret, p_pin);
 begin
   update public.transactions set deleted_at = now()
-  where id = p_id and group_id = app_private.gid(p_secret) and deleted_at is null;
+  where id = p_id and group_id = g and deleted_at is null;
 end $$;
 
-create or replace function public.restore_transaction(p_secret text, p_id uuid) returns void
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.restore_transaction(p_secret text, p_id uuid, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare g uuid := app_private.require_write(p_secret, p_pin);
 begin
   update public.transactions set deleted_at = null
-  where id = p_id and group_id = app_private.gid(p_secret) and deleted_at is not null;
+  where id = p_id and group_id = g and deleted_at is not null;
 end $$;
 
-create or replace function public.purge_transaction(p_secret text, p_id uuid) returns void
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.purge_transaction(p_secret text, p_id uuid, p_pin text default null) returns void
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
+declare g uuid := app_private.require_write(p_secret, p_pin);
 begin
   delete from public.transactions
-  where id = p_id and group_id = app_private.gid(p_secret) and deleted_at is not null;
+  where id = p_id and group_id = g and deleted_at is not null;
 end $$;
 
-create or replace function public.import_group_json(p_secret text, p_payload jsonb, p_mode text default 'merge') returns jsonb
-language plpgsql security definer set search_path = '' as $$
+create or replace function public.import_group_json(p_secret text, p_payload jsonb, p_mode text default 'merge', p_pin text default null) returns jsonb
+language plpgsql security definer set search_path = extensions, pg_catalog as $$
 declare
-  g uuid := app_private.gid(p_secret);
+  g uuid := app_private.require_write(p_secret, p_pin);
   grp jsonb := coalesce(p_payload->'group', p_payload);
   m_rec jsonb;
   c_rec jsonb;
@@ -541,22 +787,26 @@ end $$;
 
 revoke execute on all functions in schema public from public;
 grant execute on function
-  public.create_group(text),
+  public.create_group(text, text),
+  public.resolve_group_code(text),
   public.get_group(text),
   public.get_group_readonly(text),
-  public.rename_group(text, text),
-  public.add_member(text, text),
-  public.rename_member(text, uuid, text),
-  public.update_member_qr(text, uuid, text, text),
-  public.delete_member(text, uuid),
-  public.add_category(text, text, uuid),
-  public.rename_category(text, uuid, text, uuid),
-  public.delete_category(text, uuid),
-  public.save_transaction(text, jsonb),
-  public.delete_transaction(text, uuid),
-  public.restore_transaction(text, uuid),
-  public.purge_transaction(text, uuid),
-  public.import_group_json(text, jsonb, text)
+  public.verify_group_pin(text, text),
+  public.set_group_pin(text, text, text),
+  public.rotate_group_secret(text, text, text, text),
+  public.rename_group(text, text, text),
+  public.add_member(text, text, text),
+  public.rename_member(text, uuid, text, text),
+  public.update_member_qr(text, uuid, text, text, text),
+  public.delete_member(text, uuid, text),
+  public.add_category(text, text, uuid, text),
+  public.rename_category(text, uuid, text, uuid, text),
+  public.delete_category(text, uuid, text),
+  public.save_transaction(text, jsonb, text),
+  public.delete_transaction(text, uuid, text),
+  public.restore_transaction(text, uuid, text),
+  public.purge_transaction(text, uuid, text),
+  public.import_group_json(text, jsonb, text, text)
 to anon;
 
 notify pgrst, 'reload schema';

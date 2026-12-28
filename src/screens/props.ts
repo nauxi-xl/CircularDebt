@@ -8,4 +8,5 @@ export interface ScreenProps {
   myMemberId: string | null
   myMemberName: string | null
   onToast: (message: string) => void
+  onSecretRotated?: (newSecret: string) => void
 }

@@ -4,8 +4,9 @@ import { addCategory, saveTx } from '../api'
 import { pairDebtInfo } from '../lib/debts'
 import { computeItemizedShares, parseFeeOrDiscount } from '../lib/itemized'
 import { formatVnd, formatVndInput, parseVnd } from '../lib/money'
-import { parseQuickTx } from '../lib/quickParse'
+import { parseQuickBatchItems, parseQuickBatchTxs, parseQuickTx, type QuickTxDraft } from '../lib/quickParse'
 import { splitEqual, splitWeighted } from '../lib/split'
+import { stripVietnamese } from '../lib/vietqr'
 import type { ExtraSplitMode, Share, Tx, TxItemized, TxKind } from '../types'
 import type { ScreenProps } from './props'
 
@@ -47,11 +48,17 @@ export default function TxForm({
 }: ScreenProps & { tx?: Tx; prefill?: TxPrefill; onDone: (stay?: boolean) => void }) {
   const ids = data.members.map((m) => m.id)
   const amtRef = useRef<HTMLInputElement>(null)
+  const quickRef = useRef<HTMLTextAreaElement>(null)
 
   const initialItemized = tx?.itemized ?? prefill?.itemized ?? null
   const initialShares = tx?.shares ?? prefill?.shares ?? []
 
   const [quickInput, setQuickInput] = useState('')
+  const [quickCursor, setQuickCursor] = useState(0)
+  const [batchMode, setBatchMode] = useState<'txs' | 'items'>('txs')
+  const [batchChecked, setBatchChecked] = useState<Record<number, boolean>>({})
+  const [quickOverrides, setQuickOverrides] = useState<Partial<QuickTxDraft>>({})
+  const [activeQuickChip, setActiveQuickChip] = useState<'kind' | 'payer' | 'split' | 'date' | 'cat' | null>(null)
   const [kind, setKind] = useState<TxKind>(tx?.kind ?? prefill?.kind ?? 'expense')
   const [payer, setPayer] = useState(tx?.payerId ?? prefill?.payerId ?? myMemberId ?? ids[0] ?? '')
   const [other, setOther] = useState(
@@ -146,10 +153,78 @@ export default function TxForm({
   const total = kind === 'expense' && mode === 'itemized'
     ? (itemizedRes.total > 0 ? itemizedRes.total : null)
     : parseVnd(amount)
-  const quickDraft = useMemo(
-    () => (!tx && quickInput.trim() ? parseQuickTx(quickInput, data.members, data.categories, myMemberId) : null),
-    [tx, quickInput, data.members, data.categories, myMemberId]
+
+  const nonEmptyLines = useMemo(
+    () => quickInput.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+    [quickInput]
   )
+  const isBatch = !tx && nonEmptyLines.length >= 2
+
+  const rawQuickDraft = useMemo(
+    () => (!tx && !isBatch && quickInput.trim() ? parseQuickTx(quickInput, data.members, data.categories, myMemberId) : null),
+    [tx, isBatch, quickInput, data.members, data.categories, myMemberId]
+  )
+
+  const quickDraft = useMemo<QuickTxDraft | null>(() => {
+    if (!rawQuickDraft) return null
+    const merged: QuickTxDraft = { ...rawQuickDraft, ...quickOverrides }
+    if (merged.kind !== 'expense' && (!merged.otherId || merged.otherId === merged.payerId)) {
+      merged.otherId = data.members.find((m) => m.id !== merged.payerId)?.id ?? ''
+    }
+    if (merged.amount !== null && merged.payerId) {
+      if (merged.kind === 'expense' && merged.participantIds.length > 0 && merged.splitMode !== 'custom') {
+        merged.ready = true
+        merged.reason = undefined
+      } else if (merged.kind !== 'expense' && merged.otherId && merged.otherId !== merged.payerId) {
+        merged.ready = true
+        merged.reason = undefined
+      }
+    }
+    return merged
+  }, [rawQuickDraft, quickOverrides, data.members])
+
+  const batchTxs = useMemo(
+    () => (isBatch && batchMode === 'txs' ? parseQuickBatchTxs(quickInput, data.members, data.categories, myMemberId) : []),
+    [isBatch, batchMode, quickInput, data.members, data.categories, myMemberId]
+  )
+  const batchItems = useMemo(
+    () => (isBatch && batchMode === 'items' ? parseQuickBatchItems(quickInput, data.members) : []),
+    [isBatch, batchMode, quickInput, data.members]
+  )
+
+  useEffect(() => {
+    if (!isBatch) return
+    const next: Record<number, boolean> = {}
+    if (batchMode === 'txs') {
+      for (const line of batchTxs) next[line.lineIndex] = line.draft.ready
+    } else {
+      for (const line of batchItems) next[line.lineIndex] = line.ready
+    }
+    setBatchChecked(next)
+  }, [isBatch, batchMode, batchTxs, batchItems])
+
+  const triggerMatch = useMemo(() => {
+    if (tx) return null
+    const before = quickInput.slice(0, quickCursor)
+    const m = /(?:^|\s)([@#])([^\s@#]*)$/.exec(before)
+    if (!m) return null
+    return {
+      sigil: m[1] as '@' | '#',
+      query: stripVietnamese(m[2]).toLowerCase(),
+      start: m.index + m[0].indexOf(m[1]),
+      end: quickCursor,
+    }
+  }, [tx, quickInput, quickCursor])
+
+  const suggestMembers = useMemo(() => {
+    if (!triggerMatch || triggerMatch.sigil !== '@') return []
+    return data.members.filter((m) => stripVietnamese(m.name).toLowerCase().includes(triggerMatch.query)).slice(0, 8)
+  }, [triggerMatch, data.members])
+
+  const suggestCats = useMemo(() => {
+    if (!triggerMatch || triggerMatch.sigil !== '#') return []
+    return data.categories.filter((c) => stripVietnamese(c.name).toLowerCase().includes(triggerMatch.query)).slice(0, 8)
+  }, [triggerMatch, data.categories])
   const parents = data.categories.filter((c) => !c.parentId)
   const customSum = part.reduce((s, id) => s + (parseVnd(amts[id] ?? '') ?? 0), 0)
   const diff = total === null ? null : total - customSum
@@ -289,6 +364,19 @@ export default function TxForm({
     </div>
   )
 
+  function insertSuggestion(textToInsert: string) {
+    if (!triggerMatch) return
+    const next = quickInput.slice(0, triggerMatch.start) + textToInsert + ' ' + quickInput.slice(triggerMatch.end)
+    const nextPos = triggerMatch.start + textToInsert.length + 1
+    setQuickInput(next)
+    setQuickOverrides({})
+    setQuickCursor(nextPos)
+    setTimeout(() => {
+      quickRef.current?.focus()
+      quickRef.current?.setSelectionRange(nextPos, nextPos)
+    }, 10)
+  }
+
   function applyQuickDraft() {
     if (!quickDraft) return
     setKind(quickDraft.kind)
@@ -297,12 +385,23 @@ export default function TxForm({
       setOther(quickDraft.otherId)
     } else {
       setPart(quickDraft.participantIds)
-      setMode('equal')
+      if (quickDraft.splitMode === 'custom' && quickDraft.customAmounts) {
+        setMode('custom')
+        setAmts(Object.fromEntries(Object.entries(quickDraft.customAmounts).map(([id, v]) => [id, formatVndInput(String(v))])))
+      } else if (quickDraft.splitMode === 'ratio' && quickDraft.ratios) {
+        setMode('ratio')
+        setRatios(Object.fromEntries(ids.map((id) => [id, String(quickDraft.ratios?.[id] ?? 0)])))
+      } else {
+        setMode('equal')
+      }
     }
     if (quickDraft.amount !== null) setAmount(formatVndInput(String(quickDraft.amount)))
+    if (quickDraft.dateExplicit) setDate(quickDraft.date)
     setCat(quickDraft.categoryId || '')
     setNote(quickDraft.note)
     setQuickInput('')
+    setQuickOverrides({})
+    setActiveQuickChip(null)
     onToast('Đã điền vào form bên dưới.')
     setTimeout(() => amtRef.current?.focus(), 30)
   }
@@ -311,9 +410,18 @@ export default function TxForm({
     if (!quickDraft || !quickDraft.ready || quickDraft.amount === null || busy) return
     setBusy(true); setErr('')
     try {
-      const shares = quickDraft.kind === 'expense'
-        ? splitEqual(quickDraft.amount, quickDraft.participantIds, quickDraft.payerId)
-        : [{ memberId: quickDraft.otherId, amount: quickDraft.amount }]
+      const shares =
+        quickDraft.kind !== 'expense'
+          ? [{ memberId: quickDraft.otherId, amount: quickDraft.amount }]
+          : quickDraft.splitMode === 'custom' && quickDraft.shares
+            ? quickDraft.shares
+            : quickDraft.splitMode === 'ratio' && quickDraft.ratios
+              ? splitWeighted(
+                  quickDraft.amount,
+                  quickDraft.participantIds.map((memberId) => ({ memberId, weight: quickDraft.ratios![memberId] ?? 1 })),
+                  quickDraft.payerId
+                )
+              : splitEqual(quickDraft.amount, quickDraft.participantIds, quickDraft.payerId)
       await saveTx(
         secret,
         {
@@ -322,7 +430,7 @@ export default function TxForm({
           amount: quickDraft.amount,
           categoryId: quickDraft.kind === 'expense' && quickDraft.categoryId ? quickDraft.categoryId : null,
           note: quickDraft.note,
-          date,
+          date: quickDraft.dateExplicit ? quickDraft.date : date,
           isNettingSettlement: false,
           updatedByName: myMemberName ?? undefined,
           shares,
@@ -330,6 +438,8 @@ export default function TxForm({
         data.viewSecret
       )
       setQuickInput('')
+      setQuickOverrides({})
+      setActiveQuickChip(null)
       await reload()
       onToast('Đã lưu nhanh giao dịch.')
       onDone(false)
@@ -338,6 +448,68 @@ export default function TxForm({
       setBusy(false)
     }
   }
+
+  async function saveBatchTxs() {
+    const selected = batchTxs.filter((l) => batchChecked[l.lineIndex] && l.draft.ready && l.draft.amount !== null)
+    if (selected.length === 0 || busy) return
+    setBusy(true); setErr('')
+    try {
+      for (const { draft } of selected) {
+        const amt = draft.amount!
+        const shares =
+          draft.kind !== 'expense'
+            ? [{ memberId: draft.otherId, amount: amt }]
+            : draft.splitMode === 'custom' && draft.shares
+              ? draft.shares
+              : draft.splitMode === 'ratio' && draft.ratios
+                ? splitWeighted(amt, draft.participantIds.map((memberId) => ({ memberId, weight: draft.ratios![memberId] ?? 1 })), draft.payerId)
+                : splitEqual(amt, draft.participantIds, draft.payerId)
+        await saveTx(
+          secret,
+          {
+            kind: draft.kind,
+            payerId: draft.payerId,
+            amount: amt,
+            categoryId: draft.kind === 'expense' && draft.categoryId ? draft.categoryId : null,
+            note: draft.note,
+            date: draft.date,
+            isNettingSettlement: false,
+            updatedByName: myMemberName ?? undefined,
+            shares,
+          },
+          data.viewSecret
+        )
+      }
+      setQuickInput('')
+      setQuickOverrides({})
+      await reload()
+      onToast(`Đã lưu ${selected.length} giao dịch.`)
+      onDone(false)
+    } catch (e) {
+      setErr((e as Error).message)
+      setBusy(false)
+    }
+  }
+
+  function applyBatchItemsToForm() {
+    const selected = batchItems.filter((l) => batchChecked[l.lineIndex] && l.ready && l.amount !== null)
+    if (selected.length === 0) return
+    setKind('expense')
+    setMode('itemized')
+    setItems(
+      selected.map((l) => ({
+        id: uid(),
+        name: l.name,
+        amountStr: formatVndInput(String(l.amount!)),
+        memberIds: l.memberIds,
+      }))
+    )
+    setQuickInput('')
+    setQuickOverrides({})
+    onToast(`Đã chuyển ${selected.length} món sang Chia theo món.`)
+  }
+
+  const catName = (id: string) => data.categories.find((c) => c.id === id)?.name ?? 'Chưa phân loại'
 
   return (
     <form
@@ -350,31 +522,217 @@ export default function TxForm({
       {!tx && (
         <div className="card quick-bar">
           <label htmlFor="quick-tx" className="quick-label">
-            <Sparkles size={14} />Nhập nhanh 1 dòng (tùy chọn)
+            <Sparkles size={14} />Nhập nhanh (1 dòng hoặc dán nhiều dòng)
           </label>
-          <input
+          <textarea
+            ref={quickRef}
             id="quick-tx"
+            rows={Math.min(5, Math.max(1, quickInput.split(/\r?\n/).length))}
             value={quickInput}
-            onChange={(e) => setQuickInput(e.target.value)}
+            onChange={(e) => {
+              setQuickInput(e.target.value)
+              setQuickCursor(e.target.selectionStart ?? e.target.value.length)
+              setQuickOverrides({})
+              setActiveQuickChip(null)
+            }}
+            onClick={(e) => setQuickCursor((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+            onKeyUp={(e) => setQuickCursor((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && quickDraft) {
+              if (e.key === 'Enter' && !e.shiftKey && !isBatch && quickDraft) {
                 e.preventDefault()
                 applyQuickDraft()
               }
             }}
-            placeholder="VD: An trả lẩu 450k cho An Bình Chi · hoặc cafe 120k trừ Minh"
+            placeholder="VD: hôm qua An trả lẩu 45k*3 + 20k cho @An @Bình #ĂnUống · hoặc dán nhiều dòng"
+            style={{ resize: 'vertical', minHeight: 40 }}
           />
-          {quickDraft && (
-            <div className="quick-preview">
+
+          {/* @member and #category quick suggestion chips */}
+          {(suggestMembers.length > 0 || suggestCats.length > 0) && (
+            <div className="quick-suggest">
+              {suggestMembers.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className="chip on"
+                  onClick={() => insertSuggestion(`@${m.name}`)}
+                >
+                  @{m.name}
+                </button>
+              ))}
+              {suggestCats.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className="chip on"
+                  onClick={() => insertSuggestion(`#${c.name}`)}
+                >
+                  #{c.name}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Single-line Interactive Preview Chips */}
+          {!isBatch && quickDraft && (
+            <div className="quick-preview" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+              <div className="quick-chips">
+                <button
+                  type="button"
+                  className={'quick-chip' + (activeQuickChip === 'kind' ? ' on' : '')}
+                  onClick={() => setActiveQuickChip(activeQuickChip === 'kind' ? null : 'kind')}
+                >
+                  {quickDraft.kind === 'expense' ? 'Chi chung' : quickDraft.kind === 'loan' ? 'Cho mượn' : 'Trả nợ'}
+                </button>
+                <button
+                  type="button"
+                  className={'quick-chip' + (activeQuickChip === 'payer' ? ' on' : '')}
+                  onClick={() => setActiveQuickChip(activeQuickChip === 'payer' ? null : 'payer')}
+                >
+                  Trả: <b>{name(quickDraft.payerId)}</b>
+                </button>
+                {quickDraft.amount !== null && (
+                  <span className="quick-chip">
+                    <b className="pos">{formatVnd(quickDraft.amount)}</b>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className={'quick-chip' + (activeQuickChip === 'split' ? ' on' : '')}
+                  onClick={() => setActiveQuickChip(activeQuickChip === 'split' ? null : 'split')}
+                >
+                  {quickDraft.kind === 'expense'
+                    ? quickDraft.splitMode === 'custom'
+                      ? `Chia lẻ (${quickDraft.participantIds.length})`
+                      : quickDraft.splitMode === 'ratio'
+                        ? `Theo phần (${quickDraft.participantIds.length})`
+                        : `Chia ${quickDraft.participantIds.length} người`
+                    : `→ ${quickDraft.otherId ? name(quickDraft.otherId) : '?'}`}
+                </button>
+                <button
+                  type="button"
+                  className={'quick-chip' + (activeQuickChip === 'date' ? ' on' : '')}
+                  onClick={() => setActiveQuickChip(activeQuickChip === 'date' ? null : 'date')}
+                >
+                  {quickDraft.date}
+                </button>
+                {quickDraft.kind === 'expense' && (
+                  <button
+                    type="button"
+                    className={'quick-chip' + (activeQuickChip === 'cat' ? ' on' : '')}
+                    onClick={() => setActiveQuickChip(activeQuickChip === 'cat' ? null : 'cat')}
+                  >
+                    {quickDraft.categoryId ? catName(quickDraft.categoryId) : 'Loại chi'}
+                  </button>
+                )}
+              </div>
+
+              {activeQuickChip === 'kind' && (
+                <div className="quick-pop">
+                  {KINDS.map(([k, l]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={'chip' + (quickDraft.kind === k ? ' on' : '')}
+                      onClick={() => { setQuickOverrides({ ...quickOverrides, kind: k }); setActiveQuickChip(null) }}
+                    >
+                      {l}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {activeQuickChip === 'payer' && (
+                <div className="quick-pop">
+                  {data.members.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={'chip' + (quickDraft.payerId === m.id ? ' on' : '')}
+                      onClick={() => { setQuickOverrides({ ...quickOverrides, payerId: m.id }); setActiveQuickChip(null) }}
+                    >
+                      {m.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {activeQuickChip === 'split' && (
+                <div className="quick-pop">
+                  {quickDraft.kind === 'expense' ? (
+                    data.members.map((m) => {
+                      const active = quickDraft.participantIds.includes(m.id)
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={'chip' + (active ? ' on' : '')}
+                          onClick={() => {
+                            const next = active
+                              ? quickDraft.participantIds.filter((x) => x !== m.id)
+                              : [...quickDraft.participantIds, m.id]
+                            setQuickOverrides({ ...quickOverrides, participantIds: next, splitMode: 'equal' })
+                          }}
+                        >
+                          {m.name}
+                        </button>
+                      )
+                    })
+                  ) : (
+                    data.members
+                      .filter((m) => m.id !== quickDraft.payerId)
+                      .map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={'chip' + (quickDraft.otherId === m.id ? ' on' : '')}
+                          onClick={() => { setQuickOverrides({ ...quickOverrides, otherId: m.id }); setActiveQuickChip(null) }}
+                        >
+                          {m.name}
+                        </button>
+                      ))
+                  )}
+                </div>
+              )}
+
+              {activeQuickChip === 'date' && (
+                <div className="quick-pop">
+                  <input
+                    type="date"
+                    aria-label="Chọn ngày nhanh"
+                    value={quickDraft.date}
+                    onChange={(e) => setQuickOverrides({ ...quickOverrides, date: e.target.value, dateExplicit: true })}
+                    style={{ width: 'auto', minHeight: 32, padding: '4px 8px' }}
+                  />
+                </div>
+              )}
+
+              {activeQuickChip === 'cat' && (
+                <div className="quick-pop">
+                  <button
+                    type="button"
+                    className={'chip' + (!quickDraft.categoryId ? ' on' : '')}
+                    onClick={() => { setQuickOverrides({ ...quickOverrides, categoryId: '' }); setActiveQuickChip(null) }}
+                  >
+                    Chưa phân loại
+                  </button>
+                  {data.categories.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={'chip' + (quickDraft.categoryId === c.id ? ' on' : '')}
+                      onClick={() => { setQuickOverrides({ ...quickOverrides, categoryId: c.id }); setActiveQuickChip(null) }}
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {quickDraft.ready && quickDraft.amount !== null ? (
-                <>
+                <div className="row" style={{ justifyContent: 'space-between', marginTop: 4 }}>
                   <div className="muted" style={{ flex: 1 }}>
-                    <b>{quickDraft.kind === 'expense' ? 'Chi chung' : quickDraft.kind === 'loan' ? 'Cho mượn' : 'Trả nợ'}</b>
-                    {' · '}{name(quickDraft.payerId)}
-                    {quickDraft.kind === 'expense'
-                      ? ` · ${formatVnd(quickDraft.amount)} · chia ${quickDraft.participantIds.length} người`
-                      : ` → ${name(quickDraft.otherId)} · ${formatVnd(quickDraft.amount)}`}
-                    {quickDraft.note ? ` · ${quickDraft.note}` : ''}
+                    {quickDraft.note ? `Ghi chú: ${quickDraft.note}` : 'Sẵn sàng lưu'}
                   </div>
                   <div className="row">
                     <button type="button" className="btn sm" onClick={applyQuickDraft}>Điền form</button>
@@ -382,9 +740,104 @@ export default function TxForm({
                       Lưu ngay
                     </button>
                   </div>
+                </div>
+              ) : (
+                <div className="err" style={{ margin: 0 }}>{quickDraft.reason}</div>
+              )}
+            </div>
+          )}
+
+          {/* Multi-line Batch Mode */}
+          {isBatch && (
+            <div className="quick-preview" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+              <div className="seg">
+                <button type="button" className={batchMode === 'txs' ? 'on' : ''} onClick={() => setBatchMode('txs')}>
+                  Nhiều giao dịch ({batchTxs.length})
+                </button>
+                <button type="button" className={batchMode === 'items' ? 'on' : ''} onClick={() => setBatchMode('items')}>
+                  Nhiều món (1 bill)
+                </button>
+              </div>
+
+              {batchMode === 'txs' ? (
+                <>
+                  <div style={{ display: 'grid', gap: 4, maxHeight: 220, overflowY: 'auto' }}>
+                    {batchTxs.map((line) => (
+                      <label key={line.lineIndex} className="batch-row">
+                        <input
+                          type="checkbox"
+                          disabled={!line.draft.ready}
+                          checked={!!batchChecked[line.lineIndex] && line.draft.ready}
+                          onChange={(e) => setBatchChecked({ ...batchChecked, [line.lineIndex]: e.target.checked })}
+                          style={{ width: 'auto', minHeight: 0 }}
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          {line.draft.ready && line.draft.amount !== null ? (
+                            <div style={{ fontSize: 13 }}>
+                              <b>{name(line.draft.payerId)}</b> · <b className="pos">{formatVnd(line.draft.amount)}</b>
+                              {line.draft.note ? ` · ${line.draft.note}` : ''}
+                              <span className="muted"> ({line.draft.date})</span>
+                            </div>
+                          ) : (
+                            <div style={{ fontSize: 12 }}>
+                              <span className="muted">{line.raw}</span>
+                              <div className="err" style={{ margin: 0 }}>{line.draft.reason}</div>
+                            </div>
+                          )}
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="row" style={{ justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      disabled={busy || batchTxs.filter((l) => batchChecked[l.lineIndex] && l.draft.ready).length === 0}
+                      onClick={() => void saveBatchTxs()}
+                    >
+                      {busy ? 'Đang lưu…' : `Lưu ${batchTxs.filter((l) => batchChecked[l.lineIndex] && l.draft.ready).length} giao dịch`}
+                    </button>
+                  </div>
                 </>
               ) : (
-                <div className="muted">{quickDraft.reason}</div>
+                <>
+                  <div style={{ display: 'grid', gap: 4, maxHeight: 220, overflowY: 'auto' }}>
+                    {batchItems.map((line) => (
+                      <label key={line.lineIndex} className="batch-row">
+                        <input
+                          type="checkbox"
+                          disabled={!line.ready}
+                          checked={!!batchChecked[line.lineIndex] && line.ready}
+                          onChange={(e) => setBatchChecked({ ...batchChecked, [line.lineIndex]: e.target.checked })}
+                          style={{ width: 'auto', minHeight: 0 }}
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          {line.ready && line.amount !== null ? (
+                            <div style={{ fontSize: 13 }}>
+                              <b>{line.name}</b> · <b className="pos">{formatVnd(line.amount)}</b>
+                              <span className="muted"> · {line.memberIds.length} người</span>
+                            </div>
+                          ) : (
+                            <div style={{ fontSize: 12 }}>
+                              <span className="muted">{line.raw}</span>
+                              <div className="err" style={{ margin: 0 }}>{line.reason}</div>
+                            </div>
+                          )}
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="row" style={{ justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      disabled={batchItems.filter((l) => batchChecked[l.lineIndex] && l.ready).length === 0}
+                      onClick={applyBatchItemsToForm}
+                    >
+                      Đổ {batchItems.filter((l) => batchChecked[l.lineIndex] && l.ready).length} món vào Chia theo món
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -401,17 +854,17 @@ export default function TxForm({
 
       {!(kind === 'expense' && mode === 'itemized') && (
         <div className="field">
-          <label htmlFor="amt">Số tiền (VNĐ — hỗ trợ 150k, 1.5tr hoặc 45k + 30k)</label>
+          <label htmlFor="amt">Số tiền (VNĐ — hỗ trợ 150k, 1.5tr hoặc 45k*3 + 20k)</label>
           <input
             ref={amtRef}
             id="amt"
             inputMode="text"
             autoFocus={!prefill}
-            placeholder="150.000 hoặc 45k + 30k"
+            placeholder="150.000 hoặc 45k*3 + 20k"
             value={amount}
             onChange={(e) => setAmount(formatVndInput(e.target.value))}
           />
-          {total !== null && /[a-zA-Z+-]/.test(amount) && (
+          {total !== null && /[a-zA-Z+\-*/()×÷]/.test(amount) && (
             <div className="pos" style={{ fontSize: 13 }}>= {formatVnd(total)}</div>
           )}
         </div>

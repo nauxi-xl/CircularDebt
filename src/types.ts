@@ -56,8 +56,11 @@ export interface Tx {
 
 export interface GroupData {
   name: string
+  code?: string
   viewSecret?: string
   readOnly?: boolean
+  hasPin?: boolean
+  pinVersion?: number
   members: Member[]
   categories: Category[]
   transactions: Tx[]

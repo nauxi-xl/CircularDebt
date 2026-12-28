@@ -1,4 +1,4 @@
-import { Check, Copy, Download, Pencil, QrCode, Trash2, Upload } from 'lucide-react'
+import { Check, Copy, Download, KeyRound, Pencil, QrCode, RefreshCw, Shield, Trash2, Upload } from 'lucide-react'
 import QRCode from 'qrcode'
 import { useRef, useState } from 'react'
 import {
@@ -10,12 +10,16 @@ import {
   renameCategory,
   renameGroup,
   renameMember,
+  rotateGroupSecret,
+  setGroupPin,
   updateMemberQr,
 } from '../api'
 import QrCropModal from '../components/QrCropModal'
 import { toCsv, toJson } from '../lib/export'
+import { formatGroupCodeDisplay, validateCustomCode } from '../lib/groupCode'
 import { parseImportJson, type ImportPreview } from '../lib/importJson'
 import { isValidQrDataUrl } from '../lib/qrImage'
+import { clearSessionPin, loadSessionPin, saveSessionPin } from '../lib/storage'
 import { buildVietQrPayload, extractVietQrInfo, findBankByBin, VIETNAM_BANKS } from '../lib/vietqr'
 import type { Member } from '../types'
 import type { ScreenProps } from './props'
@@ -30,7 +34,7 @@ function downloadFile(filename: string, content: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export default function Manage({ secret, data, reload, onToast }: ScreenProps) {
+export default function Manage({ secret, data, reload, onToast, onSecretRotated }: ScreenProps) {
   const [groupName, setGroupName] = useState(data.name)
   const [editingGroup, setEditingGroup] = useState(false)
   const [member, setMember] = useState('')
@@ -42,6 +46,16 @@ export default function Manage({ secret, data, reload, onToast }: ScreenProps) {
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge')
   const [importBusy, setImportBusy] = useState(false)
   const importInputRef = useRef<HTMLInputElement>(null)
+
+  const [rotateTarget, setRotateTarget] = useState<'edit' | 'view' | null>(null)
+  const [rotateCustomCode, setRotateCustomCode] = useState('')
+  const [rotateBusy, setRotateBusy] = useState(false)
+
+  const [pinDialog, setPinDialog] = useState<'enable' | 'change' | 'disable' | null>(null)
+  const [curPin, setCurPin] = useState('')
+  const [newPin, setNewPin] = useState('')
+  const [confirmPin, setConfirmPin] = useState('')
+  const [pinBusy, setPinBusy] = useState(false)
 
   const run = async (f: () => Promise<unknown>, toastMsg?: string) => {
     setErr('')
@@ -63,8 +77,10 @@ export default function Manage({ secret, data, reload, onToast }: ScreenProps) {
   }
 
   const baseUrl = `${location.origin}${location.pathname}`
-  const editUrl = `${baseUrl}#/g/${secret}`
+  const editCode = data.code ?? secret
+  const editUrl = `${baseUrl}#/g/${editCode}`
   const viewUrl = data.viewSecret ? `${baseUrl}#/v/${data.viewSecret}` : ''
+  const rotateCustomValidation = rotateCustomCode.trim() ? validateCustomCode(rotateCustomCode) : null
 
   async function copyLink(url: string, label: string) {
     try {
@@ -102,6 +118,88 @@ export default function Manage({ secret, data, reload, onToast }: ScreenProps) {
       setErr((error as Error).message)
     } finally {
       setImportBusy(false)
+    }
+  }
+
+  async function confirmRotate() {
+    if (!rotateTarget || rotateBusy) return
+    if (rotateTarget === 'edit' && rotateCustomValidation && !rotateCustomValidation.valid) {
+      setErr(rotateCustomValidation.error ?? 'Mã nhóm không hợp lệ.')
+      return
+    }
+    setRotateBusy(true); setErr('')
+    try {
+      const nextCode = await rotateGroupSecret(
+        secret,
+        rotateTarget,
+        rotateTarget === 'edit' && rotateCustomValidation ? rotateCustomValidation.normalized : null,
+        data.viewSecret
+      )
+      const target = rotateTarget
+      setRotateTarget(null)
+      setRotateCustomCode('')
+      if (target === 'edit') {
+        onToast('Đã đổi mã chỉnh sửa. Link cũ đã bị vô hiệu hóa.')
+        onSecretRotated?.(nextCode)
+      } else {
+        await reload()
+        onToast('Đã đổi mã chỉ xem. Link chỉ xem cũ đã bị vô hiệu hóa.')
+      }
+    } catch (error) {
+      setErr((error as Error).message)
+    } finally {
+      setRotateBusy(false)
+    }
+  }
+
+  async function confirmPinAction(e: React.FormEvent) {
+    e.preventDefault()
+    if (!pinDialog || pinBusy) return
+    setErr('')
+    const existingSessionPin = loadSessionPin(secret, data.pinVersion ?? 0)
+    const effectiveCur = data.hasPin ? (curPin.trim() || existingSessionPin || '') : null
+
+    if (data.hasPin && !/^\d{4,6}$/.test(effectiveCur ?? '')) {
+      setErr('Nhập mã PIN hiện tại (4–6 chữ số).')
+      return
+    }
+    if (pinDialog !== 'disable') {
+      if (!/^\d{4,6}$/.test(newPin.trim())) {
+        setErr('Mã PIN mới phải gồm 4 đến 6 chữ số.')
+        return
+      }
+      if (newPin.trim() !== confirmPin.trim()) {
+        setErr('Xác nhận mã PIN mới chưa khớp.')
+        return
+      }
+    }
+
+    setPinBusy(true)
+    try {
+      const nextPinVal = pinDialog === 'disable' ? null : newPin.trim()
+      await setGroupPin(secret, nextPinVal, effectiveCur, data.viewSecret)
+      const nextVersion = (data.pinVersion ?? 0) + 1
+      if (nextPinVal) {
+        saveSessionPin(secret, nextPinVal, nextVersion)
+      } else {
+        clearSessionPin(secret)
+      }
+      setPinDialog(null)
+      setCurPin('')
+      setNewPin('')
+      setConfirmPin('')
+      await reload()
+      onToast(
+        pinDialog === 'disable'
+          ? 'Đã tắt mã PIN bảo vệ.'
+          : pinDialog === 'change'
+            ? 'Đã đổi mã PIN thành công.'
+            : 'Đã bật mã PIN bảo vệ chỉnh sửa.'
+      )
+    } catch (error) {
+      setErr((error as Error).message)
+    } finally {
+      setPinBusy(false)
     }
   }
 
@@ -143,15 +241,97 @@ export default function Manage({ secret, data, reload, onToast }: ScreenProps) {
             </button>
           </div>
         )}
-        <div className="row">
-          <button type="button" className="btn sm" onClick={() => copyLink(editUrl, 'Đã chép link chỉnh sửa')}>
-            <Copy size={14} />Chép link chỉnh sửa
-          </button>
-          {viewUrl && (
-            <button type="button" className="btn sm" onClick={() => copyLink(viewUrl, 'Đã chép link chỉ xem')}>
-              <Copy size={14} />Chép link chỉ xem
-            </button>
+
+        <div style={{ display: 'grid', gap: 8 }}>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <div className="row" style={{ gap: 6 }}>
+              <span className="muted">Mã chỉnh sửa:</span>
+              <span className="code-pill">{formatGroupCodeDisplay(editCode)}</span>
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn sm" onClick={() => copyLink(formatGroupCodeDisplay(editCode), 'Đã chép mã chỉnh sửa')}>
+                <Copy size={14} />Chép mã
+              </button>
+              <button type="button" className="btn sm" onClick={() => copyLink(editUrl, 'Đã chép link chỉnh sửa')}>
+                <Copy size={14} />Chép link
+              </button>
+            </div>
+          </div>
+
+          {data.viewSecret && (
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <div className="row" style={{ gap: 6 }}>
+                <span className="muted">Mã chỉ xem:</span>
+                <span className="code-pill">{formatGroupCodeDisplay(data.viewSecret)}</span>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <button type="button" className="btn sm" onClick={() => copyLink(formatGroupCodeDisplay(data.viewSecret!), 'Đã chép mã chỉ xem')}>
+                  <Copy size={14} />Chép mã
+                </button>
+                <button type="button" className="btn sm" onClick={() => copyLink(viewUrl, 'Đã chép link chỉ xem')}>
+                  <Copy size={14} />Chép link
+                </button>
+              </div>
+            </div>
           )}
+        </div>
+      </section>
+
+      {/* Security & Links */}
+      <section className="card">
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+          <h2 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Shield size={16} />Bảo mật & Liên kết
+          </h2>
+          <span className={data.hasPin ? 'badge green' : 'badge'}>
+            PIN: {data.hasPin ? 'Đang bật' : 'Đang tắt'}
+          </span>
+        </div>
+        <p className="muted" style={{ marginTop: 0, marginBottom: 10 }}>
+          Mã PIN chỉ khóa thao tác thêm, sửa, xóa và quản lý. Ai có link nhóm vẫn xem được tổng quan và đồ thị.
+        </p>
+
+        <div className="row" style={{ gap: 8 }}>
+          {!data.hasPin ? (
+            <button
+              type="button"
+              className="btn sm primary"
+              onClick={() => { setErr(''); setCurPin(''); setNewPin(''); setConfirmPin(''); setPinDialog('enable') }}
+            >
+              <KeyRound size={14} />Bật mã PIN
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => { setErr(''); setCurPin(''); setNewPin(''); setConfirmPin(''); setPinDialog('change') }}
+              >
+                <KeyRound size={14} />Đổi PIN
+              </button>
+              <button
+                type="button"
+                className="btn sm danger"
+                onClick={() => { setErr(''); setCurPin(''); setNewPin(''); setConfirmPin(''); setPinDialog('disable') }}
+              >
+                Tắt PIN
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => { setErr(''); setRotateCustomCode(''); setRotateTarget('edit') }}
+          >
+            <RefreshCw size={14} />Đổi mã chỉnh sửa
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => { setErr(''); setRotateCustomCode(''); setRotateTarget('view') }}
+          >
+            <RefreshCw size={14} />Đổi mã chỉ xem
+          </button>
         </div>
       </section>
 
@@ -343,6 +523,125 @@ export default function Manage({ secret, data, reload, onToast }: ScreenProps) {
                 <Check size={15} />{importBusy ? 'Đang nhập…' : 'Xác nhận nhập'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rotate Secret Dialog */}
+      {rotateTarget && (
+        <div className="overlay" role="dialog" aria-modal="true" onClick={() => !rotateBusy && setRotateTarget(null)}>
+          <div className="dialog" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ marginTop: 0 }}>
+              {rotateTarget === 'edit' ? 'Đổi mã chỉnh sửa' : 'Đổi mã chỉ xem'}
+            </h2>
+            <p className="muted" style={{ marginTop: 0 }}>
+              {rotateTarget === 'edit'
+                ? 'Link và mã chỉnh sửa cũ sẽ bị vô hiệu hóa ngay lập tức. Hãy gửi mã/link mới cho thành viên cần ghi dữ liệu.'
+                : 'Link và mã chỉ xem cũ sẽ ngừng hoạt động ngay lập tức.'}
+            </p>
+            {rotateTarget === 'edit' && (
+              <div className="field">
+                <label htmlFor="rot-code">Mã mới tùy chọn (để trống để tự sinh)</label>
+                <input
+                  id="rot-code"
+                  value={rotateCustomCode}
+                  maxLength={32}
+                  onChange={(e) => setRotateCustomCode(e.target.value)}
+                  placeholder="VD: da-lat-2026"
+                />
+                {rotateCustomValidation && !rotateCustomValidation.valid && (
+                  <div className="err">{rotateCustomValidation.error}</div>
+                )}
+                {rotateCustomCode.trim() !== '' && (!rotateCustomValidation || rotateCustomValidation.valid) && (
+                  <div className="callout warn" style={{ marginTop: 6, marginBottom: 0 }}>
+                    <div className="callout-body">
+                      Mã tự đặt có thể bị người khác đoán trúng — nên bật mã PIN chỉnh sửa nếu nhóm có thông tin QR/STK nhạy cảm.
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn" disabled={rotateBusy} onClick={() => setRotateTarget(null)}>Hủy</button>
+              <button
+                type="button"
+                className="btn danger"
+                disabled={rotateBusy || (rotateTarget === 'edit' && !!(rotateCustomValidation && !rotateCustomValidation.valid))}
+                onClick={confirmRotate}
+              >
+                <RefreshCw size={14} />{rotateBusy ? 'Đang đổi…' : 'Xác nhận đổi mã'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PIN Management Dialog */}
+      {pinDialog && (
+        <div className="overlay" role="dialog" aria-modal="true" onClick={() => !pinBusy && setPinDialog(null)}>
+          <div className="dialog" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ marginTop: 0 }}>
+              {pinDialog === 'enable' ? 'Bật mã PIN chỉnh sửa' : pinDialog === 'change' ? 'Đổi mã PIN' : 'Tắt mã PIN'}
+            </h2>
+            <form onSubmit={confirmPinAction}>
+              {data.hasPin && !loadSessionPin(secret, data.pinVersion ?? 0) && (
+                <div className="field">
+                  <label htmlFor="cur-pin">Mã PIN hiện tại</label>
+                  <input
+                    id="cur-pin"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    className="pin-input"
+                    value={curPin}
+                    onChange={(e) => setCurPin(e.target.value.replace(/\D/g, ''))}
+                    placeholder="••••"
+                  />
+                </div>
+              )}
+              {pinDialog !== 'disable' && (
+                <>
+                  <div className="field">
+                    <label htmlFor="new-pin">Mã PIN mới (4–6 chữ số)</label>
+                    <input
+                      id="new-pin"
+                      type="password"
+                      inputMode="numeric"
+                      autoFocus
+                      maxLength={6}
+                      className="pin-input"
+                      value={newPin}
+                      onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
+                      placeholder="••••"
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="conf-pin">Nhập lại mã PIN mới</label>
+                    <input
+                      id="conf-pin"
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      className="pin-input"
+                      value={confirmPin}
+                      onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, ''))}
+                      placeholder="••••"
+                    />
+                  </div>
+                </>
+              )}
+              {pinDialog === 'disable' && (
+                <p className="muted">
+                  Sau khi tắt PIN, bất kỳ ai có link chỉnh sửa đều có thể thêm/sửa/xóa giao dịch.
+                </p>
+              )}
+              <div className="row" style={{ justifyContent: 'flex-end' }}>
+                <button type="button" className="btn" disabled={pinBusy} onClick={() => setPinDialog(null)}>Hủy</button>
+                <button type="submit" className={pinDialog === 'disable' ? 'btn danger' : 'btn primary'} disabled={pinBusy}>
+                  {pinBusy ? 'Đang lưu…' : 'Xác nhận'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

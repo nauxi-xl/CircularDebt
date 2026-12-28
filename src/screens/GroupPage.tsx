@@ -1,7 +1,16 @@
-import { BarChart3, Copy, History as HistoryIcon, Layers, PieChart, Plus, QrCode, Users } from 'lucide-react'
+import { BarChart3, Copy, History as HistoryIcon, Home, Layers, Lock, PieChart, Plus, QrCode, Unlock, Users, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { setPinRequiredHandler, verifyGroupPin } from '../api'
 import GroupQrModal from '../components/GroupQrModal'
-import { loadMyMemberId, saveMyMemberId } from '../lib/storage'
+import {
+  clearSessionPin,
+  loadMyMemberId,
+  loadSessionPin,
+  migrateGroupStorage,
+  saveMyMemberId,
+  saveSessionPin,
+  upsertRecentGroup,
+} from '../lib/storage'
 import ThemeToggle from '../ThemeToggle'
 import type { Arrow, Tx } from '../types'
 import { useGroup } from '../useGroup'
@@ -24,6 +33,12 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
   const [toast, setToast] = useState('')
   const [myId, setMyId] = useState<string | null>(() => loadMyMemberId(secret))
 
+  const [pinUnlocked, setPinUnlocked] = useState(false)
+  const [pinModalOpen, setPinModalOpen] = useState(false)
+  const [pinInput, setPinInput] = useState('')
+  const [pinErr, setPinErr] = useState('')
+  const [pinBusy, setPinBusy] = useState(false)
+
   const isNew = (() => {
     try { return !readOnly ? sessionStorage.getItem('cd:new:' + secret) : null } catch { return null }
   })()
@@ -33,6 +48,41 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
     const t = setTimeout(() => setToast(''), 2600)
     return () => clearTimeout(t)
   }, [toast])
+
+  useEffect(() => {
+    if (!data) return
+    const canonicalCode = data.code ?? secret
+    upsertRecentGroup({
+      code: canonicalCode,
+      name: data.name,
+      readOnly: readOnly || !!data.readOnly,
+    })
+  }, [data, secret, readOnly])
+
+  useEffect(() => {
+    if (!data || readOnly || data.readOnly) {
+      setPinUnlocked(false)
+      return
+    }
+    if (!data.hasPin) {
+      clearSessionPin(secret)
+      setPinUnlocked(false)
+      return
+    }
+    const existing = loadSessionPin(secret, data.pinVersion ?? 0)
+    setPinUnlocked(!!existing)
+  }, [data, secret, readOnly])
+
+  useEffect(() => {
+    setPinRequiredHandler((targetSecret, message) => {
+      if (targetSecret !== secret) return
+      setPinUnlocked(false)
+      setPinInput('')
+      setPinErr(message)
+      setPinModalOpen(true)
+    })
+    return () => setPinRequiredHandler(null)
+  }, [secret])
 
   if (loading && !data) return <p className="empty">Đang tải…</p>
   if (failed && !data) return <div className="empty"><p>Không tải được dữ liệu.</p><button className="btn" onClick={reload}>Thử lại</button></div>
@@ -78,6 +128,34 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
     setTab('Thêm')
   }
 
+  async function submitUnlockPin(e: React.FormEvent) {
+    e.preventDefault()
+    if (pinBusy || !data) return
+    const clean = pinInput.trim()
+    if (!/^\d{4,6}$/.test(clean)) {
+      setPinErr('Mã PIN gồm 4 đến 6 chữ số.')
+      return
+    }
+    setPinBusy(true)
+    setPinErr('')
+    try {
+      const ok = await verifyGroupPin(secret, clean)
+      if (!ok) {
+        setPinErr('Mã PIN không đúng.')
+        return
+      }
+      saveSessionPin(secret, clean, data.pinVersion ?? 0)
+      setPinUnlocked(true)
+      setPinModalOpen(false)
+      setPinInput('')
+      showToast('Đã mở khóa chỉnh sửa trong phiên này.')
+    } catch (error) {
+      setPinErr((error as Error).message)
+    } finally {
+      setPinBusy(false)
+    }
+  }
+
   const common = {
     secret,
     data,
@@ -86,6 +164,10 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
     myMemberId: validMyId,
     myMemberName: myMember?.name ?? null,
     onToast: showToast,
+    onSecretRotated: (newSecret: string) => {
+      migrateGroupStorage(secret, newSecret)
+      location.hash = `#/g/${newSecret}`
+    },
   }
 
   const tabIcon = (t: Tab) => {
@@ -102,8 +184,16 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
         <div className="top-head">
           <div>
             <div className="top-title">
+              <a href="#/" className="btn sm icon-btn" title="Về trang chủ" aria-label="Về trang chủ">
+                <Home size={15} />
+              </a>
               <h1>{data.name}</h1>
               {effectiveReadOnly && <span className="badge amber">Chỉ xem</span>}
+              {!effectiveReadOnly && data.hasPin && (
+                <span className={pinUnlocked ? 'badge green' : 'badge amber'}>
+                  {pinUnlocked ? 'Đã mở PIN' : 'Khóa PIN'}
+                </span>
+              )}
             </div>
             <div className="muted">{data.members.length} thành viên</div>
           </div>
@@ -125,6 +215,29 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
               <option value="">Tôi là ai?</option>
               {data.members.map((m) => <option key={m.id} value={m.id}>Tôi là {m.name}</option>)}
             </select>
+          )}
+          {!effectiveReadOnly && data.hasPin && (
+            pinUnlocked ? (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  clearSessionPin(secret)
+                  setPinUnlocked(false)
+                  showToast('Đã khóa lại quyền chỉnh sửa.')
+                }}
+              >
+                <Lock size={14} />Khóa lại
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() => { setPinErr(''); setPinInput(''); setPinModalOpen(true) }}
+              >
+                <Unlock size={14} />Mở khóa PIN
+              </button>
+            )
           )}
           <button type="button" className="btn sm" onClick={() => setShowQrModal(true)}>
             <QrCode size={15} />QR nhóm
@@ -156,7 +269,7 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
       {isNew && (
         <div className="callout info">
           <div className="callout-body">
-            Lưu link này lại. Ai có link chỉnh sửa đều xem và sửa được nhóm; bạn có thể lấy link chỉ xem trong nút <b>QR nhóm</b>.
+            Lưu mã hoặc link này lại. Ai có link chỉnh sửa đều xem và sửa được nhóm; bạn có thể lấy link chỉ xem trong nút <b>QR nhóm</b>.
           </div>
         </div>
       )}
@@ -236,12 +349,51 @@ export default function GroupPage({ secret, readOnly }: { secret: string; readOn
       {showQrModal && (
         <GroupQrModal
           groupName={data.name}
-          editSecret={effectiveReadOnly ? undefined : secret}
-          viewSecret={effectiveReadOnly ? secret : data.viewSecret}
+          editSecret={effectiveReadOnly ? undefined : (data.code ?? secret)}
+          viewSecret={effectiveReadOnly ? (data.code ?? secret) : data.viewSecret}
           readOnly={effectiveReadOnly}
           onClose={() => setShowQrModal(false)}
           onCopy={(txt, lbl) => copyText(txt, lbl)}
         />
+      )}
+
+      {pinModalOpen && (
+        <div className="overlay" role="dialog" aria-modal="true" onClick={() => !pinBusy && setPinModalOpen(false)}>
+          <div className="dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <h2 style={{ margin: 0 }}>Nhập mã PIN chỉnh sửa</h2>
+              <button type="button" className="btn sm icon-btn" onClick={() => setPinModalOpen(false)} aria-label="Đóng">
+                <X size={16} />
+              </button>
+            </div>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Nhóm <b>{data.name}</b> yêu cầu mã PIN (4–6 chữ số) để thêm, sửa, xóa hoặc đổi cài đặt.
+            </p>
+            <form onSubmit={submitUnlockPin}>
+              <div className="field">
+                <label htmlFor="unlock-pin">Mã PIN</label>
+                <input
+                  id="unlock-pin"
+                  type="password"
+                  inputMode="numeric"
+                  autoFocus
+                  maxLength={6}
+                  className="pin-input"
+                  value={pinInput}
+                  onChange={(e) => { setPinInput(e.target.value.replace(/\D/g, '')); setPinErr('') }}
+                  placeholder="••••"
+                />
+              </div>
+              {pinErr && <div className="err" role="alert">{pinErr}</div>}
+              <div className="row" style={{ justifyContent: 'flex-end' }}>
+                <button type="button" className="btn" disabled={pinBusy} onClick={() => setPinModalOpen(false)}>Hủy</button>
+                <button type="submit" className="btn primary" disabled={pinBusy || pinInput.length < 4}>
+                  {pinBusy ? 'Đang kiểm tra…' : 'Mở khóa'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {toast && (

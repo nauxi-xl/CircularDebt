@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Copy, Crosshair, ImageDown, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
+import { Check, CheckCheck, Copy, Crosshair, ImageDown, Maximize2, MoreHorizontal, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { saveTx } from '../api'
 import DebtDetail from '../components/DebtDetail'
@@ -380,19 +380,36 @@ export default function Overview({
                 </button>
               )}
             </div>
-            <div className="row" style={{ gap: 6 }}>
-              {!readOnly && arrows.length >= 2 && (
-                <button type="button" className="btn sm" onClick={openBatchDialog}>
-                  <CheckCheck size={14} />Tất toán nhiều khoản
+            <details className="menu">
+              <summary className="btn sm">
+                <MoreHorizontal size={14} />Thao tác
+              </summary>
+              <div className="menu-list">
+                {!readOnly && arrows.length >= 2 && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'); openBatchDialog() }}
+                  >
+                    <CheckCheck size={14} />Tất toán nhiều khoản
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'); void exportSummaryImage() }}
+                >
+                  <ImageDown size={14} />Xuất ảnh
                 </button>
-              )}
-              <button type="button" className="btn sm" onClick={exportSummaryImage}>
-                <ImageDown size={14} />Xuất ảnh
-              </button>
-              <button type="button" className="btn sm" onClick={copySummary}>
-                <Copy size={14} />Chép tổng kết
-              </button>
-            </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'); void copySummary() }}
+                >
+                  <Copy size={14} />Chép tổng kết
+                </button>
+              </div>
+            </details>
           </div>
 
           {graphArrows.length === 0 ? (

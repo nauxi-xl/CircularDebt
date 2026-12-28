@@ -1,16 +1,22 @@
 export const MAX_VND_AMOUNT = 100_000_000_000 // 100 tỷ VNĐ
 
-function parseSingleTerm(raw: string): number | null {
+function parseNumberLiteral(raw: string, allowDecimalScalar: boolean): number | null {
   const s = raw.trim().toLowerCase()
   if (!s) return null
 
-  const unitMatch = /^(.+?)(tr|k|m)$/.exec(s)
+  const unitMatch = /^(.+?)(tr|trieu|m|k|nghin|ngan|vnd|d)$/.exec(s)
   if (unitMatch) {
     const numPart = unitMatch[1].trim().replace(/,/g, '.')
-    const unit = unitMatch[2] === 'k' ? 1_000 : 1_000_000
+    const u = unitMatch[2]
+    const mult =
+      u === 'k' || u === 'nghin' || u === 'ngan'
+        ? 1_000
+        : u === 'tr' || u === 'trieu' || u === 'm'
+          ? 1_000_000
+          : 1
     if (!/^\d+(\.\d{1,3})?$/.test(numPart)) return null
-    const val = Math.round(Number(numPart) * unit)
-    return Number.isSafeInteger(val) && val > 0 ? val : null
+    const val = Number(numPart) * mult
+    return Number.isFinite(val) && val > 0 ? val : null
   }
 
   if (/^\d+$/.test(s) || /^\d{1,3}([., ]\d{3})+$/.test(s)) {
@@ -18,37 +24,143 @@ function parseSingleTerm(raw: string): number | null {
     return Number.isSafeInteger(n) && n > 0 ? n : null
   }
 
+  if (allowDecimalScalar) {
+    const dec = s.replace(/,/g, '.')
+    if (/^\d+(\.\d{1,4})?$/.test(dec)) {
+      const n = Number(dec)
+      return Number.isFinite(n) && n > 0 ? n : null
+    }
+  }
+
   return null
+}
+
+type Token =
+  | { type: 'num'; val: number }
+  | { type: 'op'; op: '+' | '-' | '*' | '/' | '(' | ')' }
+
+function tokenizeExpr(input: string, hasExprOps: boolean): Token[] | null {
+  const normalized = input
+    .replace(/[×]/g, '*')
+    .replace(/[÷]/g, '/')
+    .replace(/[−]/g, '-')
+    .trim()
+  if (!normalized) return null
+
+  const tokens: Token[] = []
+  let i = 0
+  while (i < normalized.length) {
+    const ch = normalized[i]
+    if (/\s/.test(ch)) {
+      i++
+      continue
+    }
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '(' || ch === ')') {
+      tokens.push({ type: 'op', op: ch })
+      i++
+      continue
+    }
+    let j = i
+    while (j < normalized.length && !'+-*/()'.includes(normalized[j])) {
+      j++
+    }
+    const chunk = normalized.slice(i, j).trim()
+    const val = parseNumberLiteral(chunk, hasExprOps)
+    if (val === null) return null
+    tokens.push({ type: 'num', val })
+    i = j
+  }
+  return tokens
+}
+
+function evalTokens(tokens: Token[]): number | null {
+  let pos = 0
+
+  function parseExpr(): number | null {
+    let left = parseTerm()
+    if (left === null) return null
+    while (pos < tokens.length) {
+      const t = tokens[pos]
+      if (t.type === 'op' && (t.op === '+' || t.op === '-')) {
+        pos++
+        const right = parseTerm()
+        if (right === null) return null
+        left = t.op === '+' ? left + right : left - right
+      } else {
+        break
+      }
+    }
+    return left
+  }
+
+  function parseTerm(): number | null {
+    let left = parseFactor()
+    if (left === null) return null
+    while (pos < tokens.length) {
+      const t = tokens[pos]
+      if (t.type === 'op' && (t.op === '*' || t.op === '/')) {
+        pos++
+        const right = parseFactor()
+        if (right === null) return null
+        if (t.op === '/') {
+          if (right === 0) return null
+          left = left / right
+        } else {
+          left = left * right
+        }
+      } else {
+        break
+      }
+    }
+    return left
+  }
+
+  function parseFactor(): number | null {
+    if (pos >= tokens.length) return null
+    const t = tokens[pos]
+    if (t.type === 'op' && t.op === '(') {
+      pos++
+      const inner = parseExpr()
+      if (inner === null) return null
+      const close = tokens[pos]
+      if (!close || close.type !== 'op' || close.op !== ')') return null
+      pos++
+      return inner
+    }
+    if (t.type === 'num') {
+      pos++
+      return t.val
+    }
+    return null
+  }
+
+  const res = parseExpr()
+  if (res === null || pos !== tokens.length || !Number.isFinite(res)) return null
+  return res
 }
 
 /**
  * Parse VND integer amounts including thousand separators ('150.000'),
- * shorthands ('150k', '1.5tr'), and simple +/- expressions ('45k + 30k').
+ * shorthands ('150k', '1.5tr'), and math expressions ('45k*3 + 20k', '300k/2', '(45k + 15k)*2').
  */
 export function parseVnd(input: string): number | null {
   const trimmed = input.trim()
   if (!trimmed) return null
 
-  if (!/[+-]/.test(trimmed)) {
-    const single = parseSingleTerm(trimmed)
-    return single !== null && single <= MAX_VND_AMOUNT ? single : null
+  const hasExprOps = /[+\-*/()×÷−]/.test(trimmed)
+  if (!hasExprOps) {
+    const single = parseNumberLiteral(trimmed, false)
+    if (single === null) return null
+    const rounded = Math.round(single)
+    return Number.isSafeInteger(rounded) && rounded > 0 && rounded <= MAX_VND_AMOUNT ? rounded : null
   }
 
-  const normalized = trimmed.replace(/\s+/g, '')
-  if (/^[+-]|[+-]$|[+-]{2}/.test(normalized)) return null
-
-  const tokens = normalized.split(/([+-])/).filter(Boolean)
-  let acc = 0
-  let sign = 1
-  for (const tok of tokens) {
-    if (tok === '+') { sign = 1; continue }
-    if (tok === '-') { sign = -1; continue }
-    const val = parseSingleTerm(tok)
-    if (val === null) return null
-    acc += sign * val
-  }
-
-  return Number.isSafeInteger(acc) && acc > 0 && acc <= MAX_VND_AMOUNT ? acc : null
+  const tokens = tokenizeExpr(trimmed, true)
+  if (!tokens || tokens.length === 0) return null
+  const rawVal = evalTokens(tokens)
+  if (rawVal === null) return null
+  const rounded = Math.round(rawVal)
+  return Number.isSafeInteger(rounded) && rounded > 0 && rounded <= MAX_VND_AMOUNT ? rounded : null
 }
 
 /**

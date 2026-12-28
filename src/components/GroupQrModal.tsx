@@ -1,6 +1,7 @@
 import { Copy, QrCode, X } from 'lucide-react'
 import QRCode from 'qrcode'
 import { useEffect, useState } from 'react'
+import { formatGroupCodeDisplay } from '../lib/groupCode'
 
 interface Props {
   groupName: string
@@ -16,6 +17,8 @@ export default function GroupQrModal({ groupName, editSecret, viewSecret, readOn
   const [qrDataUrl, setQrDataUrl] = useState('')
 
   const base = `${location.origin}${location.pathname}`
+  const activeCode = mode === 'edit' && editSecret ? editSecret : (viewSecret ?? '')
+  const displayCode = formatGroupCodeDisplay(activeCode)
   const targetUrl = mode === 'edit' && editSecret ? `${base}#/g/${editSecret}` : `${base}#/v/${viewSecret ?? ''}`
 
   useEffect(() => {
@@ -51,9 +54,22 @@ export default function GroupQrModal({ groupName, editSecret, viewSecret, readOn
 
         <div className="muted" style={{ marginBottom: 8 }}>
           {mode === 'edit'
-            ? 'Ai quét mã này đều có thể xem, thêm, sửa và xóa giao dịch.'
+            ? 'Ai có mã này đều có thể xem và chỉnh sửa (trừ khi nhóm bật mã PIN).'
             : 'Chỉ xem đồ thị, số dư, thống kê và quét QR trả nợ. Không sửa được dữ liệu.'}
         </div>
+
+        {displayCode && (
+          <div className="row" style={{ justifyContent: 'center', marginBottom: 8 }}>
+            <span className="code-pill">{displayCode}</span>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => onCopy(displayCode, 'Đã chép mã nhóm')}
+            >
+              <Copy size={14} />Chép mã
+            </button>
+          </div>
+        )}
 
         {qrDataUrl && <img src={qrDataUrl} alt="Mã QR chia sẻ nhóm" />}
 

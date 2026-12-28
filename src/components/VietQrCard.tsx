@@ -1,4 +1,4 @@
-import { Check, Copy, Download, Eye, EyeOff, ImageDown, Maximize2, X } from 'lucide-react'
+import { Download, Eye, EyeOff, ImageDown, Maximize2, X } from 'lucide-react'
 import QRCode from 'qrcode'
 import { useEffect, useMemo, useState } from 'react'
 import { formatVnd } from '../lib/money'
@@ -41,7 +41,6 @@ export default function VietQrCard({
   const [memo, setMemo] = useState(() => defaultTransferMemo(groupName, fromName, receiver.name))
   const [memoEdited, setMemoEdited] = useState(false)
   const [dynamicUrl, setDynamicUrl] = useState('')
-  const [copiedKey, setCopiedKey] = useState<'stk' | 'amt' | 'memo' | null>(null)
   const [cardBusy, setCardBusy] = useState(false)
 
   useEffect(() => {
@@ -104,17 +103,6 @@ export default function VietQrCard({
 
   const activeUrl = vietInfo && useDynamic && dynamicUrl ? dynamicUrl : staticQr
 
-  async function copyQuick(key: 'stk' | 'amt' | 'memo', value: string, label: string) {
-    try {
-      await navigator.clipboard.writeText(value)
-      setCopiedKey(key)
-      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500)
-      onToast?.(`Đã chép ${label}: ${value}`)
-    } catch {
-      onToast?.('Không chép được tự động.')
-    }
-  }
-
   async function exportPersonalCard() {
     if (!arrow || !members || cardBusy) return
     setCardBusy(true)
@@ -155,30 +143,6 @@ export default function VietQrCard({
             </button>
           )}
         </div>
-        {(amount > 0 || cleanMemo) && (
-          <div className="copy-pills" style={{ marginTop: 8 }}>
-            {amount > 0 && (
-              <button
-                type="button"
-                className={'btn sm' + (copiedKey === 'amt' ? ' pos' : '')}
-                onClick={() => copyQuick('amt', String(Math.round(amount)), 'số tiền')}
-              >
-                {copiedKey === 'amt' ? <Check size={13} /> : <Copy size={13} />}
-                Chép số tiền
-              </button>
-            )}
-            {cleanMemo && (
-              <button
-                type="button"
-                className={'btn sm' + (copiedKey === 'memo' ? ' pos' : '')}
-                onClick={() => copyQuick('memo', cleanMemo, 'nội dung CK')}
-              >
-                {copiedKey === 'memo' ? <Check size={13} /> : <Copy size={13} />}
-                Chép nội dung
-              </button>
-            )}
-          </div>
-        )}
       </div>
     )
   }
@@ -218,41 +182,6 @@ export default function VietQrCard({
             </button>
           </div>
         </div>
-
-        {(vietInfo || amount > 0 || cleanMemo) && (
-          <div className="copy-pills">
-            {vietInfo && (
-              <button
-                type="button"
-                className={'btn sm' + (copiedKey === 'stk' ? ' pos' : '')}
-                onClick={() => copyQuick('stk', vietInfo.accountNo, 'STK')}
-              >
-                {copiedKey === 'stk' ? <Check size={13} /> : <Copy size={13} />}
-                Chép STK
-              </button>
-            )}
-            {amount > 0 && (
-              <button
-                type="button"
-                className={'btn sm' + (copiedKey === 'amt' ? ' pos' : '')}
-                onClick={() => copyQuick('amt', String(Math.round(amount)), 'số tiền')}
-              >
-                {copiedKey === 'amt' ? <Check size={13} /> : <Copy size={13} />}
-                Chép số tiền
-              </button>
-            )}
-            {cleanMemo && (
-              <button
-                type="button"
-                className={'btn sm' + (copiedKey === 'memo' ? ' pos' : '')}
-                onClick={() => copyQuick('memo', cleanMemo, 'nội dung CK')}
-              >
-                {copiedKey === 'memo' ? <Check size={13} /> : <Copy size={13} />}
-                Chép nội dung
-              </button>
-            )}
-          </div>
-        )}
 
         {showQr && (
           <>
